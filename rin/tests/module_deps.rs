@@ -82,13 +82,26 @@ fn path_validation_and_rin_prefix_reservation() {
         assert_eq!(err.kind(), ErrorKind::Parse, "src: {src}, err: {err}");
         assert_eq!(err.at(), Span { line: 1, col }, "src: {src}, err: {err}");
     }
-    for (src, col) in [("(import ./a)", 9), ("(import.a)", 8)] {
+    for (src, col) in [
+        ("(import ./a)", 9),
+        ("(import.a)", 8),
+        ("(import -1)", 9),
+        ("(import -1a)", 9),
+    ] {
         let parse_err = parse_imports_iter(src)
             .next()
             .unwrap()
             .expect_err(&format!("expected parse_imports_iter error for {src}"));
         assert_eq!(parse_err.kind, ErrorKind::Parse, "src: {src}");
+        assert_eq!(parse_err.rule(), "src.syntax", "src: {src}");
         assert_eq!(parse_err.at, Span { line: 1, col }, "src: {src}");
+
+        let eval_err = b
+            .eval_ref(src)
+            .expect_err(&format!("expected eval_ref error for {src}"));
+        assert_eq!(eval_err.kind(), ErrorKind::Parse, "src: {src}");
+        assert_eq!(eval_err.rule(), "src.syntax", "src: {src}");
+        assert_eq!(eval_err.at(), Span { line: 1, col }, "src: {src}");
     }
 
     // 指摘 6: `rin:core` の `and`/`or` 例外は置かず [src.keywords] で拒否
@@ -432,6 +445,50 @@ fn load_modules_deterministic_order_cycles_and_atomic_rollback() {
                 ("z/use", "(import rin:io) (def r 1)"),
             ],
             "expr.module",
+        ),
+        (
+            "nested import inside expression",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("m/one", "(def v 1)"),
+                ("z/use", "(def w (let (q 1) (import m/one)))"),
+            ],
+            "expr.module",
+        ),
+        (
+            "nested export inside expression",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("z/use", "(def w (let (q 1) (export w)))"),
+            ],
+            "expr.module",
+        ),
+        (
+            "nested def inside expression",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("z/use", "(def w (fn ((x i64)) -> i64 (def y 1) x))"),
+            ],
+            "expr.def",
+        ),
+        (
+            "nested defn inside expression",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("z/use", "(def w (let (q 1) (defn f () -> i64 1)))"),
+            ],
+            "expr.defn",
+        ),
+        (
+            "nested defschema inside expression",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                (
+                    "z/use",
+                    "(def w (let (q 1) (defschema S (struct S (x i64)))))",
+                ),
+            ],
+            "type.defschema",
         ),
     ];
     for (label, mods, expected_rule) in preflight_cases {

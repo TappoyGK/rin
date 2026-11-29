@@ -402,20 +402,20 @@ impl Parser<'_, '_, '_> {
             ));
         }
 
-        // 先頭が予約語（特殊形式）のときは後続トークンによらず特殊形式として読む。
-        // 非予約語の識別子は '.' や隣接 '[' に続かない場合のみ特殊形式（check / check_eq 等）を確認する。
+        // 非予約語の識別子は '.' や隣接 '[' に続かない場合のみ特殊形式を確認する。
+        // '.' や隣接 '[' が続く場合でも、先頭が予約語（特殊形式）なら特殊形式として読む。
         let special = if let WorkTokenKind::Ident(head) = self.peek().kind {
             let next_tok = self.peek_next()?;
-            let is_plain_head = crate::lexer::is_keyword(head.as_str())
-                || (!matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
-                    && !matches!(
-                        next_tok,
-                        Some(WorkToken {
-                            kind: WorkTokenKind::LBracket,
-                            attached: true,
-                            ..
-                        })
-                    ));
+            let is_plain_head = (!matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
+                && !matches!(
+                    next_tok,
+                    Some(WorkToken {
+                        kind: WorkTokenKind::LBracket,
+                        attached: true,
+                        ..
+                    })
+                ))
+                || crate::lexer::is_keyword(head.as_str());
             if is_plain_head { Some(head) } else { None }
         } else {
             None

@@ -616,6 +616,16 @@ impl<'a> Scanner<'a> {
         if !is_ident_start(b) {
             return None;
         }
+        // `[src.int]`: `-` の直後に数字が続く場合は負の数値リテラルであり識別子ではない。
+        if b == b'-'
+            && self
+                .src
+                .as_bytes()
+                .get(self.pos + 1)
+                .is_some_and(u8::is_ascii_digit)
+        {
+            return None;
+        }
         let start = self.pos;
         self.bump_byte();
         while let Some(c) = self.peek() {
