@@ -813,7 +813,13 @@ pub(crate) fn is_valid_ident(s: &str) -> bool {
     if first == b'-' && bytes.get(1).is_some_and(u8::is_ascii_digit) {
         return false;
     }
-    !matches!(
+    !is_literal_word(s)
+}
+
+/// `[src.ident]` がリテラルと定める綴り（識別子ではない）かどうかを判定する。
+#[inline]
+pub(crate) fn is_literal_word(s: &str) -> bool {
+    matches!(
         s,
         "true" | "false" | "none" | "inf" | "nan" | "-inf" | "-nan"
     )
