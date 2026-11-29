@@ -379,14 +379,24 @@ impl EnvState<'_> {
                         continue;
                     }
                     if self.modules.get_val(dep).is_none() {
-                        let e = self.pool.core.err_fmt(
+                        let out = self.pool.core.error.begin_msg(
                             "expr.module",
                             ErrorKind::Runtime,
                             imp.path_span,
+                        );
+                        let _ = std::fmt::Write::write_fmt(
+                            out,
                             format_args!("unknown builtin module '{dep}'"),
                         );
+                        write_suggest(
+                            out,
+                            dep,
+                            modules.iter().map(|(k, _)| *k).chain(
+                                self.modules.loaded_names_with_permissions(self.permissions),
+                            ),
+                        );
                         self.pool.core.error.resolve_module(Some(mname));
-                        return Err(e);
+                        return Err(ErrRecorded);
                     }
                     continue;
                 }

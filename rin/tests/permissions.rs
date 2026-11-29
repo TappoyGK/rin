@@ -137,6 +137,15 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
     assert_eq!(err.kind(), ErrorKind::Type);
     assert_eq!(err.rule(), "expr.module");
 
+    // 許可あり環境での未知 rin: 名の import にも rin:io が候補提示される
+    let err = b.eval_ref("(import rin:oi)").unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert!(
+        err.message().contains("did you mean 'rin:io'?"),
+        "msg: {}",
+        err.message()
+    );
+
     // load_modules でも許可済み rin:io を依存として受理
     b.load_modules_ref(&[("app/dbg", "(import rin:io as d) (def answer 42)")])
         .unwrap();
