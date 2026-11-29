@@ -146,6 +146,22 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
         err.message()
     );
 
+    // load_modules の候補には同じ呼び出しの他モジュールと許可済み rin:io を含め、自分自身は含めない
+    let err = b
+        .load_modules_ref(&[("app", "(import apx) (def v 1)"), ("apz", "(def w 1)")])
+        .unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert!(
+        err.message().contains("did you mean 'apz'?"),
+        "msg: {}",
+        err.message()
+    );
+    assert!(
+        !err.message().contains("'app'"),
+        "self module should not be suggested: {}",
+        err.message()
+    );
+
     // load_modules でも許可済み rin:io を依存として受理
     b.load_modules_ref(&[("app/dbg", "(import rin:io as d) (def answer 42)")])
         .unwrap();

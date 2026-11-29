@@ -391,9 +391,13 @@ impl EnvState<'_> {
                         write_suggest(
                             out,
                             dep,
-                            modules.iter().map(|(k, _)| *k).chain(
-                                self.modules.loaded_names_with_permissions(self.permissions),
-                            ),
+                            modules
+                                .iter()
+                                .map(|(k, _)| *k)
+                                .filter(|&k| k != mname)
+                                .chain(
+                                    self.modules.loaded_names_with_permissions(self.permissions),
+                                ),
                         );
                         self.pool.core.error.resolve_module(Some(mname));
                         return Err(ErrRecorded);
@@ -416,6 +420,7 @@ impl EnvState<'_> {
                         modules
                             .iter()
                             .map(|(k, _)| *k)
+                            .filter(|&k| k != mname)
                             .chain(self.modules.loaded_names_with_permissions(self.permissions)),
                     );
                     self.pool.core.error.resolve_module(Some(mname));

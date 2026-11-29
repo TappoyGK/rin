@@ -203,6 +203,7 @@ pub(crate) fn resolve_type_expr_perm<'a, 'alloc>(
 }
 
 impl<'a> TypeChecker<'a, '_> {
+    #[inline(never)]
     fn run(&mut self, exprs: &[Expr]) -> Result<WorkTypeId, ErrRecorded> {
         // 0. extra_bindings（eval_with の一時束縛）を最外スコープに積む
         //    `scopes` は `run` 内部でのみ参照され永続化されないため、`'a` の `&str` を複製せず借用する。
