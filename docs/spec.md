@@ -59,14 +59,21 @@ Rin は次のものを含まない。
 
 **[src.ident]** 識別子は、ASCII 英字・`_`・演算子記号（`+ - * / % = ! < >`）のいずれかで始まり、ASCII 英字・ASCII 数字・`_`・演算子記号が続く（`'` は含まない）。識別子の直後に空白や区切りを挟まず `'` が続く場合（例：`y'`）は字句エラーである。大文字と小文字を区別する。先頭が大文字の識別子は、構造体名および列挙型名として扱う。
 
-**[src.keywords]** 次の語は予約語または特殊リテラルである。
+**[src.keywords]** 次の 32 語は予約語である。
 
 ```text
 def defn defschema fn let if when match with import export
 quote quasiquote unquote unquote_splicing
 tuple field index variant struct
 true false none some ok err inf nan
+and or deftest ->
 ```
+
+予約語はいかなる位置でも新しい名前として束縛できない。対象は `def` の変数名、`defn` の関数名、`fn` / `defn` の仮引数、`let` の束縛名、`match` パターンの束縛変数（`[pat.kinds]` の `name` の位置）、`import` の束縛名、およびホスト API からの束縛名（`Builder::bind` / `bind_val`、`Machine::eval_with` / `eval_with_vals`、`rin::eval_with` / `rin::eval_with_allocator`、`rin_bind` / `rin_bind_resolved`、`rin_eval_with` / `rin_eval_with_resolved`）とする。ソース中の束縛位置に予約語が現れた場合は、未実行の分岐や関数本体を含めて構文解析時に `[src.keywords]` の構文エラー（位置は該当名トークン）とする。ホスト API から予約語を束縛しようとした場合は、ソースの評価や環境の変更を行わずに `[src.keywords]` の実行時エラー（位置 `0:0`）を返す。
+
+- `deftest` はテストモードの内外を問わず予約語である（`check`・`check_eq` は予約語に含めない）。
+- `and`・`or` は呼び出し先頭位置では `[op.logic]` の短絡評価を行い、値位置では第 1 級の組み込み関数値（例：`(fold and true [true false])`）として参照できる（関数値として呼んだ場合はすべての引数を評価し、短絡評価しない）。
+- 次のような非束縛位置では予約語の使用を許可する：`quote` / `quasiquote` 内のデータ（ただし `quasiquote` 内で評価される `unquote` / `unquote_splicing` 内の式には通常の束縛禁止を適用する）、`(text->ident "if")` 等の `ident` 値、構造体フィールド名（`defschema`・構造体リテラル・`.` / `field` / `with`）、`match` のリテラルおよびタグパターン（`true`・`false`・`none`・`some(v)` 等）、およびモジュール修飾のメンバ参照。
 
 **[src.int]** 整数リテラルは、10 進数（任意の位置に `_` を含められる）、先頭に `-` を付けた負の整数、または `0x` / `0X` で始まる 16 進数で表し、`i64` として解釈する。`i64` の範囲を超えるリテラルは字句エラーである。
 
@@ -163,15 +170,15 @@ true false none some ok err inf nan
 
 ### 5.1 定義と束縛
 
-**[expr.def]** `(def name expr)` または型注釈付きの `(def name TypeExpr expr)` は、`expr` を評価した値を現在のトップレベル環境（大域環境またはモジュール環境）の名前 `name` に束縛し、`void` を返す。型注釈を省略した場合は `expr` から型を推論し、型が確定しない場合（例：`(def x [])`）または注釈と `expr` の型が一致しない場合は型エラーである。トップレベルにのみ記述でき、関数本体や式の中に書いた場合は構文エラーである。同じ環境に同名の束縛がある場合、組み込み名と同名の場合、または大域環境において読み込み済みのモジュール名（`import` の有無を問わない）と同名の場合は、`[expr.def]` の実行時エラーである。ホスト API（`Builder::bind` / `bind_val` / `rin_bind` / `rin_bind_resolved`）による大域束縛も同じ重複・衝突規則に従う（位置は `0:0`）。読み込み段階のトップレベル評価（`Builder::eval` / `rin_build`）が途中で失敗した場合、その評価中に追加した大域束縛（`def`・`defn`・`defschema`・`import`）は追加のメモリ確保なしで取り消される（永続領域への追記は `[eval.limits]` に従う）。`let`・仮引数・パターン束縛・`eval_with` の初期束縛など局所束縛によるシャドーイングは許可する。
+**[expr.def]** `(def name expr)` または型注釈付きの `(def name TypeExpr expr)` は、`expr` を評価した値を現在のトップレベル環境（大域環境またはモジュール環境）の名前 `name` に束縛し、`void` を返す。型注釈を省略した場合は `expr` から型を推論し、型が確定しない場合（例：`(def x [])`）または注釈と `expr` の型が一致しない場合は型エラーである。トップレベルにのみ記述でき、関数本体や式の中に書いた場合は構文エラーである。`name` が `[src.keywords]` の予約語である場合は、先に `[src.keywords]` の構文エラー（ホスト API からは実行時エラー）とする。同じ環境に同名の束縛がある場合、組み込み名と同名の場合、または大域環境において読み込み済みのモジュール名（`import` の有無を問わない）と同名の場合は、`[expr.def]` の実行時エラーである。ホスト API（`Builder::bind` / `bind_val` / `rin_bind` / `rin_bind_resolved`）による大域束縛も同じ重複・衝突規則に従う（位置は `0:0`）。読み込み段階のトップレベル評価（`Builder::eval` / `rin_build`）が途中で失敗した場合、その評価中に追加した大域束縛（`def`・`defn`・`defschema`・`import`）は追加のメモリ確保なしで取り消される（永続領域への追記は `[eval.limits]` に従う）。`let`・仮引数・パターン束縛・`eval_with` の初期束縛など局所束縛によるシャドーイングは許可する（`[src.keywords]` の予約語を除く）。
 
-**[expr.defn]** `(defn name ((p1 T1) (p2 T2) ...) -> RetType body...)` は、型注釈付きの仮引数と戻り値型・本体 `body...` を持つ関数を定義し、現在のトップレベル環境の名前 `name` に束縛して `void` を返す。すべての仮引数型と戻り値型 `-> RetType` は必須であり、省略した場合は型エラーである。`defn` で定義した関数は、自身を含む大域環境・モジュール環境の名前を参照して再帰呼び出しできる。トップレベルにのみ記述でき、関数本体や式の中に書いた場合は構文エラーである。`[expr.def]` と同じく、同一環境での同名再定義・組み込み名の上書き・大域環境における読み込み済みモジュール名との衝突は、`[expr.defn]` の実行時エラーである。
+**[expr.defn]** `(defn name ((p1 T1) (p2 T2) ...) -> RetType body...)` は、型注釈付きの仮引数と戻り値型・本体 `body...` を持つ関数を定義し、現在のトップレベル環境の名前 `name` に束縛して `void` を返す。すべての仮引数型と戻り値型 `-> RetType` は必須であり、省略した場合は型エラーである。`defn` で定義した関数は、自身を含む大域環境・モジュール環境の名前を参照して再帰呼び出しできる。トップレベルにのみ記述でき、関数本体や式の中に書いた場合は構文エラーである。`name` が `[src.keywords]` の予約語である場合は、先に `[src.keywords]` の構文エラーとする。`[expr.def]` と同じく、同一環境での同名再定義・組み込み名の上書き・大域環境における読み込み済みモジュール名との衝突は、`[expr.defn]` の実行時エラーである。
 
 **[expr.fn]** `(fn (p1 p2 ...) body...)` または型注釈付きの `(fn ((p1 T1) ...) -> RetType body...)`（各仮引数の型注釈と `-> RetType` はそれぞれ任意）は、現在のレキシカル環境を捕捉する無名関数値を返す。型注釈を省略した仮引数・戻り値型は周囲の期待型や本体から双方向に推論する。本体は 1 つ以上の式を持ち、順に評価して最後の式の値を返す。
 
 **[expr.let]** `(let (x1 e1 x2 e2 ...) body...)` は、先頭から順に `e1, e2, ...` を評価して `x1, x2, ...` に束縛した局所環境で `body...` を評価し、最後の式の値を返す。
 
-**[expr.module]** `(import mod_name)` は、ホストにより事前に読み込まれたモジュール `mod_name` を現在の環境に束縛し、`mod_name.symbol` の形式で公開シンボルを参照できるようにする（未読込のモジュールは実行時エラー）。同一環境で同じモジュール `mod_name` を再度 `import` する操作は無操作として許可するが、既存の値束縛または組み込み名と衝突する場合は `[expr.module]` の実行時エラーである。ホストによるモジュール読み込み（`Builder::load_module` / `rin_load`）において、読み込み済みのモジュール名を指定した場合、または既存の大域束縛・組み込み名と同名の場合は `[expr.module]` の実行時エラーである（位置は `0:0`）。読み込みに失敗したモジュールは登録されないため、同じ名前で再試行できる。`(export s1 s2 ...)` をモジュール内で記述した場合、指定されたシンボル（値・関数・`defschema` 型）のみが公開される（省略時はモジュール内の全 `def` / `defn` / `defschema` が公開される）。複数の `export` の指定は合わせて扱い、同じシンボルを同一の `export` 内または複数の `export` にまたがって重複して指定した場合は、1 回指定したのと同じとする。`import`・`export` はトップレベルにのみ記述でき、関数本体や式の中に書いた場合は構文エラーである。
+**[expr.module]** `(import mod_name)` は、ホストにより事前に読み込まれたモジュール `mod_name` を現在の環境に束縛し、`mod_name.symbol` の形式で公開シンボルを参照できるようにする（未読込のモジュールは実行時エラー）。`mod_name` が `[src.keywords]` の予約語である場合は、先に `[src.keywords]` の構文エラーとする。同一環境で同じモジュール `mod_name` を再度 `import` する操作は無操作として許可するが、既存の値束縛または組み込み名と衝突する場合は `[expr.module]` の実行時エラーである。ホストによるモジュール読み込み（`Builder::load_module` / `rin_load`）において、読み込み済みのモジュール名を指定した場合、または既存の大域束縛・組み込み名と同名の場合は `[expr.module]` の実行時エラーである（位置は `0:0`）。読み込みに失敗したモジュールは登録されないため、同じ名前で再試行できる。`(export s1 s2 ...)` をモジュール内で記述した場合、指定されたシンボル（値・関数・`defschema` 型）のみが公開される（省略時はモジュール内の全 `def` / `defn` / `defschema` が公開される）。複数の `export` の指定は合わせて扱い、同じシンボルを同一の `export` 内または複数の `export` にまたがって重複して指定した場合は、1 回指定したのと同じとする。`import`・`export` はトップレベルにのみ記述でき、関数本体や式の中に書いた場合は構文エラーである。
 
 未定義の公開シンボルの指定、非公開・存在しないシンボルへのアクセス（ソース中では型エラー、ホストの `call_in` では実行時エラー）、モジュール外の `export` は `[expr.module]` のエラーである。実行の段階では `[env.frozen]` と `[env.modules]` に従う。
 
@@ -195,7 +202,7 @@ true false none some ok err inf nan
 
 **[expr.match]** `(match scrutinee (pat1 body1...) (pat2 body2...) ...)` は、`scrutinee` を評価し、上から順にパターンと照合する。最初に一致した枝の `body...` を、パターンが束縛した変数を含む環境で評価して返す。パターンの型が `scrutinee` と一致しない場合、各枝の戻り値型が一致しない場合、すべての取り得る値を網羅していない場合（`variant` 全ケース、`option` の `none` と `some`、`result` の `ok` と `err`、`bool` の `true` と `false`、`datum` の 8 種、または `_`/変数による受け皿がない場合）、および先行する枝によって到達不能な枝がある場合は型エラーである。
 
-**[pat.kinds]** パターンには次のものを書ける。
+**[pat.kinds]** パターンには次のものを書ける。`name` の位置には `[src.keywords]` の予約語を書けない。
 
 - `_`：任意の値に一致するワイルドカード
 - `name`（小文字始まり）：任意の値に一致し、`name` に束縛する
@@ -228,7 +235,7 @@ true false none some ok err inf nan
 
 ### 5.4 関数呼び出し
 
-**[expr.call]** `(callee arg1 arg2 ...)` は、`callee` および各引数を左から順に評価して関数を呼び出す。ただし、`and` および `or` は短絡評価を行う（[op.logic]）。呼び出し先が関数でない場合、仮引数と実引数の個数が一致しない場合、または実引数の型が仮引数の型と一致しない場合は型エラーである。
+**[expr.call]** `(callee arg1 arg2 ...)` は、`callee` および各引数を左から順に評価して関数を呼び出す。ただし、呼び出しの先頭に `and` または `or` を書いた場合は短絡評価を行う（[op.logic]）。呼び出し先が関数でない場合、仮引数と実引数の個数が一致しない場合、または実引数の型が仮引数の型と一致しない場合は型エラーである。
 
 ## 6. 演算・組み込み関数
 
@@ -238,7 +245,7 @@ true false none some ok err inf nan
 
 **[op.cmp]** `==`、`!=` は同じ型の値同士を比較して `bool` を返す。また、片側または両側が `datum` の場合（他方は `datum` へ暗黙に受け入れ可能な型であること）は等値比較を許可し、異なる種類の値同士では `==` が `false`、`!=` が `true` を返す。`<`、`<=`、`>`、`>=` は `i64` 同士、`f64` 同士、`text` 同士、または `ident` 同士（Unicode コードポイント辞書順）を比較して `bool` を返す。異なる型同士（`ident` と `text` を含む）の比較、順序付けできない型（`datum` を含む）の大小比較、または引数の個数誤りは型エラーである。
 
-**[op.logic]** `and` と `or` は 1 個以上の `bool` 式を受け取り、左から短絡評価して `bool` を返す。`not` は 1 個の `bool` 値を否定する。引数が `bool` でない場合や引数の個数誤りは型エラーである。
+**[op.logic]** `and` と `or` は予約語（`[src.keywords]`）であり、呼び出しの先頭位置では 1 個以上の `bool` 式を受け取り左から短絡評価して `bool` を返す。値位置では第 1 級の組み込み関数値として参照でき、関数値として呼んだ場合はすべての引数を評価する（短絡評価しない）。`not` は 1 個の `bool` 値を否定する。引数が `bool` でない場合や引数の個数誤りは型エラーである。
 
 **[fn.convert]** `as_f64` は `i64` または `f64` を `f64` に変換する。`as_i64` は `i64` または `f64` を `i64` に変換する。`ident->text` は `ident` を `text` に変換する。`text->ident` は `text` が識別子として有効なら `some(ident)`、無効なら `none` を返す。引数の型や個数の誤りは型エラーであり、`as_i64` で `f64` が有限でない場合または `i64` の範囲外の場合は実行時エラーである。
 
@@ -460,11 +467,12 @@ true false none some ok err inf nan
 ```ebnf
 Program    ::= TopItem* EOF
 TopItem    ::= Decl | Expr
-Decl       ::= "(" "def" IDENT TypeExpr? Expr ")"
-             | "(" "defn" IDENT "(" TypedParam* ")" "->" TypeExpr Expr+ ")"
+Decl       ::= "(" "def" BindIdent TypeExpr? Expr ")"
+             | "(" "defn" BindIdent "(" TypedParam* ")" "->" TypeExpr Expr+ ")"
              | "(" "defschema" UpperIdent SchemaBody ")"
-             | "(" "import" IDENT ")"
+             | "(" "import" BindIdent ")"
              | "(" "export" IDENT* ")"
+(* BindIdent は [src.keywords] の予約語を除く IDENT *)
 (* defn の仮引数型や "->" TypeExpr を省いた形も構文としては受け付け、[expr.defn] の型エラーとする *)
 SchemaBody ::= "(" ( "struct" | "open_struct" ) UpperIdent ( "(" IDENT TypeExpr ")" )* ")"
              | "(" "variant" UpperIdent ( "(" UpperIdent TypeExpr? ")" )* ")"
@@ -475,8 +483,8 @@ TypeExpr   ::= "void" | "i64" | "f64" | "bool" | "char" | "text" | "ident" | "da
              | "(" "result" TypeExpr TypeExpr ")"
              | "(" "tuple" TypeExpr TypeExpr+ ")"
              | "(" "fn" "(" TypeExpr* ")" TypeExpr ")"
-TypedParam ::= "(" IDENT TypeExpr ")"
-Param      ::= IDENT | TypedParam
+TypedParam ::= "(" BindIdent TypeExpr ")"
+Param      ::= BindIdent | TypedParam
 Expr       ::= Primary ( "." IDENT | "[" Expr "]" )*
 Primary    ::= INT | FLOAT | STRING | Template | CHAR
              | "true" | "false" | "none" | "inf" | "nan"
@@ -491,7 +499,7 @@ Primary    ::= INT | FLOAT | STRING | Template | CHAR
 Template   ::= '"' TextPart ( "${" Expr "}" TextPart )+ '"'
              | '"""' Newline MultiTextPart ( "${" Expr "}" MultiTextPart )+ '"""'
 SpecialForm ::= "(" "fn" "(" Param* ")" ( "->" TypeExpr )? Expr+ ")"
-              | "(" "let" "(" ( IDENT Expr )* ")" Expr+ ")"
+              | "(" "let" "(" ( BindIdent Expr )* ")" Expr+ ")"
               | "(" "if" Expr Expr Expr ")"
               | "(" "when" Expr Expr+ ")"
               | "(" "match" Expr ( "(" Pattern Expr+ ")" )* ")"
@@ -504,10 +512,10 @@ SpecialForm ::= "(" "fn" "(" Param* ")" ( "->" TypeExpr )? Expr+ ")"
               | "(" "struct" ( IDENT "." )? IDENT ( "(" IDENT Expr ")" )* ")"
               | "(" ( "quote" | "quasiquote" ) Datum ")"
 Pattern    ::= "_" | INT | STRING | CHAR | "'" IDENT | "true" | "false" | "none"
-             | ( "some" | "ok" | "err" ) "(" ( IDENT | "_" ) ")"
-             | ( "i64" | "f64" | "bool" | "char" | "text" | "ident" | "list" ) "(" ( IDENT | "_" ) ")"
-             | ( IDENT "." )? UpperIdent "." IDENT ( "(" ( IDENT | "_" ) ")" )?
-             | IDENT
+             | ( "some" | "ok" | "err" ) "(" ( BindIdent | "_" ) ")"
+             | ( "i64" | "f64" | "bool" | "char" | "text" | "ident" | "list" ) "(" ( BindIdent | "_" ) ")"
+             | ( IDENT "." )? UpperIdent "." IDENT ( "(" ( BindIdent | "_" ) ")" )?
+             | BindIdent
 (* STRING は埋め込みのない文字列リテラル。Pattern・DatumPrimary では Template を許さない *)
 Datum      ::= DatumPrimary ( "." IDENT | "[" Datum "]" )*
 DatumPrimary ::= INT | FLOAT | STRING | CHAR
@@ -526,7 +534,7 @@ DatumPrimary ::= INT | FLOAT | STRING | CHAR
 
 ## テスト用の構文
 
-**[test.deftest]** `(deftest "name" body...)` は名前付きテストを定義する。テストファイルのトップレベルでのみ使用でき、名前は文字列とする。同じファイル内の名前の重複は構文エラーとする。本体は空でもよく、本体の最外側（トップレベル）には宣言と式を書ける。通常の `eval` / `load_module` では、未実行の分岐内を含めて `deftest` を構文エラーとする。
+**[test.deftest]** `(deftest "name" body...)` は名前付きテストを定義する。`deftest` はテストモードの内外を問わず予約語（`[src.keywords]`）である。テストファイルのトップレベルでのみ使用でき、名前は文字列とする。同じファイル内の名前の重複は構文エラーとする。本体は空でもよく、本体の最外側（トップレベル）には宣言と式を書ける。通常の `eval` / `load_module` では、未実行の分岐内を含めて `deftest` を構文エラーとする。
 
 **[test.check]** `(check expr)` は `bool` 型の `expr` の評価結果が `true` であることを検査する。`(check_eq actual expected)` は `==` で比較可能な同じ型（または `[op.cmp]` の `datum` 比較規則を満たす型）の 2 引数を左から順に 1 回評価して比較する。`check` に `bool` 以外を渡した場合や、`check_eq` に比較できない型同士を渡した場合は検査失敗ではなく型エラーとなる。両形式とも `deftest` の本体内だけで使用でき、成功・失敗のどちらでも `void` を返す。引数の数が不正な場合は構文エラーとする。検査失敗は記録して評価を続ける。通常の `eval` / `load_module` でこれらの形式を使用した場合は構文エラーとする。テスト用の形式は関数値として渡せない。同名の変数や仮引数は、束縛の有効範囲で通常の値として参照できる。呼び出しの先頭に書いた `check` / `check_eq` は特殊形式として扱う。
 

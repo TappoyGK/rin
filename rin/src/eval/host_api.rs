@@ -83,6 +83,15 @@ impl EnvState<'_> {
         ty: crate::TypeHandle,
         val: Val,
     ) -> Result<(), ErrorRef<'_>> {
+        if crate::lexer::is_keyword(name) {
+            self.pool.core.err_fmt(
+                "src.keywords",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("cannot bind reserved keyword '{name}'"),
+            );
+            return Err(self.pool.core.error.as_ref());
+        }
         if !self.type_env.is_valid_handle(ty) {
             self.pool.core.err_str(
                 "type.boundary",
@@ -175,6 +184,15 @@ impl EnvState<'_> {
         type_expr: &str,
         val: Val,
     ) -> Result<(), ErrorRef<'_>> {
+        if crate::lexer::is_keyword(name) {
+            self.pool.core.err_fmt(
+                "src.keywords",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("cannot bind reserved keyword '{name}'"),
+            );
+            return Err(self.pool.core.error.as_ref());
+        }
         if self.modules.get_val(name).is_some() {
             self.pool.core.err_fmt(
                 "expr.def",
@@ -376,6 +394,16 @@ impl EnvState<'_> {
             let mut runner = self.runner(None, true);
             return runner.run_top_chunk(&chunk);
         }
+        for &(bname, _, _) in bindings {
+            if crate::lexer::is_keyword(bname) {
+                return Err(self.pool.core.err_fmt(
+                    "src.keywords",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("cannot bind reserved keyword '{bname}'"),
+                ));
+            }
+        }
         let mut extra_exprs = RawVec::<(&str, crate::ast::TypeExpr)>::new();
         for &(bname, bty, bval) in bindings {
             let te = parse_type_expr_work(bty, &mut self.pool.work, &mut self.pool.core)?;
@@ -487,6 +515,16 @@ impl EnvState<'_> {
     ) -> Result<RVal, ErrRecorded> {
         if bindings.is_empty() {
             return self.eval_frozen_vals_inner(source, &[]);
+        }
+        for &(bname, _, _) in bindings {
+            if crate::lexer::is_keyword(bname) {
+                return Err(self.pool.core.err_fmt(
+                    "src.keywords",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("cannot bind reserved keyword '{bname}'"),
+                ));
+            }
         }
         let mut extra_types = RawVec::<(&str, crate::typecheck::TypeId)>::new();
         for &(bname, bty, bval) in bindings {
@@ -952,6 +990,16 @@ impl TypeArg for crate::TypeHandle {
                     let err = machine.inner.pool.core.error.to_owned_error();
                     for (_, _, v) in imported {
                         machine.inner.pool.release_val(v.0);
+                    }
+                    for (bname, _, _) in bindings {
+                        if crate::lexer::is_keyword(bname) {
+                            return Err(crate::Error::new(
+                                "src.keywords",
+                                ErrorKind::Runtime,
+                                Span::default(),
+                                format!("cannot bind reserved keyword '{bname}'"),
+                            ));
+                        }
                     }
                     return Err(err);
                 }

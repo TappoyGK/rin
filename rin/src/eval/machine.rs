@@ -232,6 +232,14 @@ impl<'a> EnvState<'a> {
 
     #[cfg(feature = "std-value")]
     pub(super) fn bind(&mut self, name: &str, type_expr: &str, value: &Value) -> Result<(), Error> {
+        if crate::lexer::is_keyword(name) {
+            return Err(Error::new(
+                "src.keywords",
+                ErrorKind::Runtime,
+                Span::default(),
+                format!("cannot bind reserved keyword '{name}'"),
+            ));
+        }
         if self.modules.get_val(name).is_some() {
             return Err(Error::new(
                 "expr.def",
@@ -437,6 +445,16 @@ impl<'a> EnvState<'a> {
             let exported = self.pool.export(last);
             self.pool.release_val(last);
             return Ok(exported);
+        }
+        for (bname, _, _) in bindings {
+            if crate::lexer::is_keyword(bname) {
+                return Err(Error::new(
+                    "src.keywords",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format!("cannot bind reserved keyword '{bname}'"),
+                ));
+            }
         }
         let mut extra_exprs = RawVec::<(&str, crate::ast::TypeExpr)>::new();
         for (bname, bty, _) in bindings {
