@@ -52,7 +52,7 @@ impl<'a> TypeChecker<'a, '_> {
                         (v, t)
                     };
                     if let Some(vb) = val_opt {
-                        self.bind_imported_val(item.name, vb, slot_idx, item.span)?;
+                        self.bind_imported_val(item.name, vb, slot_idx, item.span, false)?;
                     } else if let Some(sid) = type_opt {
                         self.bind_imported_type(item.name, sid, slot_idx, item.span)?;
                     } else {
@@ -92,7 +92,7 @@ impl<'a> TypeChecker<'a, '_> {
                             .expect("export val");
                         (ename, vb)
                     };
-                    self.bind_imported_val(ename, vb, slot_idx, span)?;
+                    self.bind_imported_val(ename, vb, slot_idx, span, true)?;
                 }
                 for i in 0..type_count {
                     let (tname, sid) = {
@@ -120,14 +120,6 @@ impl<'a> TypeChecker<'a, '_> {
     ) -> Result<(), ErrRecorded> {
         let name = alias.as_str();
         let h = fnv1a_bytes(name.as_bytes());
-        if crate::bytecode::static_sym_id(name).is_some() {
-            return Err(self.core.err_fmt(
-                "expr.module",
-                ErrorKind::Runtime,
-                span,
-                format_args!("cannot import module as '{name}': conflicts with builtin"),
-            ));
-        }
         if let Some((prev_slot, prev_span)) =
             self.imported_modules.get_by(h, |k| k.as_str() == name)
         {
@@ -252,10 +244,15 @@ impl<'a> TypeChecker<'a, '_> {
         vb: ValBinding,
         slot_idx: u32,
         span: Span,
+        is_glob: bool,
     ) -> Result<(), ErrRecorded> {
         let name = sym.as_str();
         let h = fnv1a_bytes(name.as_bytes());
-        if crate::bytecode::static_sym_id(name).is_some() {
+        let is_rin_core = self
+            .env
+            .get_module(slot_idx)
+            .is_some_and(|m| m.name.as_str() == "rin:core");
+        if is_glob && !is_rin_core && crate::bytecode::static_sym_id(name).is_some() {
             return Err(self.core.err_fmt(
                 "expr.module",
                 ErrorKind::Runtime,

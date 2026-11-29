@@ -30,13 +30,14 @@ use crate::mem::{AllocCore, RawMap, RawStr, RawVec, WorkArena, fnv1a_bytes};
 use crate::parser::{parse_program_work, parse_type_expr_work};
 use crate::permissions::{
     Config, Permission, Permissions, RIN_MATH_EXPORT_NAMES, RinMathExport,
-    builtin_module_permission, is_pure_builtin_module, lookup_rin_math_export,
+    builtin_module_permission, is_pure_builtin_module, lookup_rin_core_export,
+    lookup_rin_math_export,
 };
 use crate::pool::{Obj, Pool, RVal};
 use crate::typecheck::{
-    CheckOptions, FnSig, ModuleTypeEnv, TY_F64, TypeEnv, ValBinding, check_program_work,
-    check_rval_against_type, check_rval_against_type_expr, math_unary_fn_sig,
-    math_unary_fn_type_node, reject_fn_in_perm_type, resolve_type_expr_perm,
+    CheckOptions, FnSig, ModuleTypeEnv, PermTypeNode, TY_F64, TypeEnv, ValBinding,
+    check_program_work, check_rval_against_type, check_rval_against_type_expr, math_unary_fn_sig,
+    math_unary_fn_type_node, reject_fn_in_perm_type, resolve_type_expr_perm, ty_for_builtin,
     validate_boundary_type_expr,
 };
 #[cfg(feature = "std-value")]
@@ -107,15 +108,18 @@ pub struct Machine<'a> {
 
 /// 永続領域 (`PermArena`) 上に配置する環境スロット。
 ///
-/// ユーザー定義変数 (`id >= STATIC_SYM_COUNT`) を 0 始まりの密な配列に格納する。
+/// ユーザー定義変数 (`id >= STATIC_SYM_COUNT`) を `dynamic` に、
+/// `core` 名を隠蔽した束縛 (`id < STATIC_SYM_COUNT`) を遅延確保の `shadowed` に格納する。
 #[derive(Clone, Copy)]
 pub(crate) struct EnvSlots {
+    shadowed: RawVec<Option<RVal>>,
     dynamic: RawVec<Option<RVal>>,
 }
 
 impl EnvSlots {
     pub(crate) const fn new() -> Self {
         Self {
+            shadowed: RawVec::new(),
             dynamic: RawVec::new(),
         }
     }
@@ -130,7 +134,12 @@ impl EnvSlots {
                 None
             }
         } else {
-            None
+            let idx = id as usize;
+            if idx < self.shadowed.len() {
+                self.shadowed.get_copy(idx)
+            } else {
+                None
+            }
         }
     }
 
@@ -141,23 +150,34 @@ impl EnvSlots {
         val: RVal,
         span: Span,
     ) -> Result<Option<RVal>, ErrRecorded> {
-        debug_assert!(id >= STATIC_SYM_COUNT);
-        set_slot_perm(&mut self.dynamic, pool, id - STATIC_SYM_COUNT, val, span)
+        if id >= STATIC_SYM_COUNT {
+            set_slot_perm(&mut self.dynamic, pool, id - STATIC_SYM_COUNT, val, span)
+        } else {
+            set_slot_perm(&mut self.shadowed, pool, id, val, span)
+        }
     }
 
     /// 追加確保なしで指定スロットの束縛を取り消し、保持値を解放する。
     pub(crate) fn unset_no_alloc(&mut self, pool: &mut Pool<'_>, id: u32) {
-        if id >= STATIC_SYM_COUNT {
+        let slot = if id >= STATIC_SYM_COUNT {
             let idx = (id - STATIC_SYM_COUNT) as usize;
-            if let Some(slot) = self.dynamic.as_mut_slice().get_mut(idx)
-                && let Some(v) = slot.take()
-            {
-                pool.release_val(v);
-            }
+            self.dynamic.as_mut_slice().get_mut(idx)
+        } else {
+            self.shadowed.as_mut_slice().get_mut(id as usize)
+        };
+        if let Some(slot) = slot
+            && let Some(v) = slot.take()
+        {
+            pool.release_val(v);
         }
     }
 
     pub(crate) fn clear(&mut self, pool: &mut Pool<'_>) {
+        for slot in self.shadowed.as_mut_slice() {
+            if let Some(v) = slot.take() {
+                pool.release_val(v);
+            }
+        }
         for slot in self.dynamic.as_mut_slice() {
             if let Some(v) = slot.take() {
                 pool.release_val(v);
@@ -166,11 +186,19 @@ impl EnvSlots {
     }
 
     pub(crate) fn iter_defined(&self) -> impl Iterator<Item = (u32, RVal)> + '_ {
-        self.dynamic
+        let shadowed = self
+            .shadowed
             .as_slice()
             .iter()
             .enumerate()
-            .filter_map(|(i, v)| v.map(|val| (STATIC_SYM_COUNT + i as u32, val)))
+            .filter_map(|(i, v)| v.map(|val| (i as u32, val)));
+        let dynamic = self
+            .dynamic
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.map(|val| (STATIC_SYM_COUNT + i as u32, val)));
+        shadowed.chain(dynamic)
     }
 }
 
@@ -217,11 +245,15 @@ impl ModuleTable {
         &self,
         permissions: Permissions,
     ) -> impl Iterator<Item = &str> {
+        let pending_core = self.get_val("rin:core").is_none().then_some("rin:core");
         let pending_math = self.get_val("rin:math").is_none().then_some("rin:math");
         let pending_io = (permissions.is_enabled(Permission::Io)
             && self.get_val(Permission::Io.module_path()).is_none())
         .then_some(Permission::Io.module_path());
-        self.loaded_names().chain(pending_math).chain(pending_io)
+        self.loaded_names()
+            .chain(pending_core)
+            .chain(pending_math)
+            .chain(pending_io)
     }
 
     pub(super) fn ensure_module(
@@ -350,6 +382,7 @@ pub(super) struct EnvState<'a> {
     syms: SymTable,
     globals: EnvSlots,
     global_sigs: RawVec<Option<FnSig>>,
+    shadowed_global_sigs: RawVec<Option<FnSig>>,
     modules: ModuleTable,
     type_env: TypeEnv,
     last_result: RVal,

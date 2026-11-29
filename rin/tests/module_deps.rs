@@ -200,14 +200,18 @@ fn path_validation_and_rin_prefix_reservation() {
         );
     }
 
-    // 指摘 6: `rin:core` の `and`/`or` 例外は置かず [src.keywords] で拒否
-    let err = b.eval_ref("(import rin:core (and))").unwrap_err();
-    assert_eq!(err.kind(), ErrorKind::Parse);
-    assert_eq!(err.rule(), "src.keywords");
-    let parse_err = parse_imports_iter("(import rin:core (and))")
+    // `rin:core` からの列挙取り込みでは `and`/`or` が例外として受理される（他モジュールでは [src.keywords]）
+    b.eval_ref("(import rin:core (and or))").unwrap();
+    assert!(
+        parse_imports_iter("(import rin:core (and or))")
+            .next()
+            .unwrap()
+            .is_ok()
+    );
+    let parse_err = parse_imports_iter("(import other (and))")
         .next()
         .unwrap()
-        .expect_err("expected keyword error for rin:core (and)");
+        .expect_err("expected keyword error for other (and)");
     assert_eq!(parse_err.kind, ErrorKind::Parse);
     assert_eq!(parse_err.rule(), "src.keywords");
 }

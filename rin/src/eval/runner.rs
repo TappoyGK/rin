@@ -181,13 +181,17 @@ impl<'a, 'p> Runner<'a, 'p> {
         chunk: &Chunk,
         ip: usize,
     ) -> Result<RVal, ErrRecorded> {
-        if let Some(mod_id) = self.active_module
-            && let Some(v) = self.modules.env(mod_id).get(id)
-        {
-            self.pool.retain_val(v);
-            return Ok(v);
-        }
-        if let Some(v) = global_slot(self.globals, id) {
+        let found = if let Some(mod_id) = self.active_module {
+            self.modules.env(mod_id).get(id).or_else(|| {
+                BuiltinId::CORE_ALL
+                    .get(id as usize)
+                    .copied()
+                    .map(RVal::Builtin)
+            })
+        } else {
+            global_slot(self.globals, id)
+        };
+        if let Some(v) = found {
             self.pool.retain_val(v);
             return Ok(v);
         }
@@ -229,14 +233,6 @@ impl<'a, 'p> Runner<'a, 'p> {
         rule: &'static str,
     ) -> Result<(), ErrRecorded> {
         let name = self.syms.name(id).unwrap_or("?");
-        if id < STATIC_SYM_COUNT {
-            self.pool.release_val(val);
-            return Err(self.err_runtime_fmt(
-                rule,
-                span,
-                format_args!("cannot redefine builtin '{name}'"),
-            ));
-        }
         if let Some(mod_id) = self.active_module {
             if self.modules.env(mod_id).get(id).is_some() {
                 self.pool.release_val(val);

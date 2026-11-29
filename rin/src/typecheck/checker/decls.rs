@@ -544,14 +544,6 @@ impl<'a> TypeChecker<'a, '_> {
                 };
             }
         }
-        if crate::bytecode::static_sym_id(name).is_some() {
-            return Err(self.core.err_fmt(
-                rule_id,
-                ErrorKind::Runtime,
-                span,
-                format_args!("cannot redefine builtin '{name}'"),
-            ));
-        }
         Ok(())
     }
 

@@ -422,6 +422,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return Ok(Op::GetLocal(slot));
         }
         let id = self.intern_sym(name.as_str(), span)?;
+        if let Some(&bid) = crate::bytecode::BuiltinId::CORE_ALL.get(id as usize)
+            && (self.unit_shadowed_core & (1u64 << id)) == 0
+            && (self.module.is_some() || self.globals.get(id).is_none())
+        {
+            return Ok(Op::Builtin(bid));
+        }
         Ok(Op::GetGlobal(id))
     }
 

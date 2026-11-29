@@ -21,8 +21,15 @@ pub(crate) const TY_TEXT: TypeId = TypeId(5);
 pub(crate) const TY_IDENT: TypeId = TypeId(6);
 pub(crate) const TY_DATUM: TypeId = TypeId(7);
 pub(crate) const PRIMITIVE_TYPE_COUNT: usize = 8;
+/// 静的組み込み関数型（`rin:core` 公開シンボル）用の予約 `TypeId` 開始値。
+const TY_BUILTIN_BASE: u32 = u32::MAX - 256;
 /// 静的関数型 `(fn (f64) -> f64)` 用の予約 `TypeId`（未登録の純粋組み込みモジュール照会用）。
 pub(crate) const TY_FN_F64_TO_F64: TypeId = TypeId(u32::MAX);
+
+#[inline]
+pub(crate) const fn ty_for_builtin(b: crate::bytecode::BuiltinId) -> TypeId {
+    TypeId(TY_BUILTIN_BASE + b as u32)
+}
 
 /// 永続領域上の固有スキーマ型 ID（`defschema` ごとに一意）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,6 +52,7 @@ pub(crate) enum PermTypeNode {
     Result { ok: TypeId, err: TypeId },
     Tuple(RawVec<TypeId>),
     Fn { params: RawVec<TypeId>, ret: TypeId },
+    Builtin(crate::bytecode::BuiltinId),
     Schema(SchemaId),
 }
 
@@ -284,6 +292,14 @@ impl TypeEnv {
                 TY_IDENT => PermTypeNode::Ident,
                 TY_DATUM => PermTypeNode::Datum,
                 TY_FN_F64_TO_F64 => math_unary_fn_type_node(),
+                _ if id.0 >= TY_BUILTIN_BASE
+                    && ((id.0 - TY_BUILTIN_BASE) as usize)
+                        < crate::bytecode::BuiltinId::ALL.len() =>
+                {
+                    PermTypeNode::Builtin(
+                        crate::bytecode::BuiltinId::ALL[(id.0 - TY_BUILTIN_BASE) as usize],
+                    )
+                }
                 _ => unreachable!("invalid TypeId"),
             }
         }
@@ -657,6 +673,10 @@ impl TypeEnv {
 
     /// 候補提示用の利用可能モジュール名一覧（未登録の純粋組み込み・許可済み権限付き組み込みを含む）。
     pub(crate) fn iter_module_names_with_builtins(&self) -> impl Iterator<Item = &str> + '_ {
+        let pending_core = self
+            .lookup_module("rin:core")
+            .is_none()
+            .then_some("rin:core");
         let pending_math = self
             .lookup_module("rin:math")
             .is_none()
@@ -667,6 +687,7 @@ impl TypeEnv {
             && self.lookup_module("rin:io").is_none())
         .then_some("rin:io");
         self.iter_module_names()
+            .chain(pending_core)
             .chain(pending_math)
             .chain(pending_io)
     }
@@ -762,6 +783,7 @@ impl TypeEnv {
                 self.fmt_type_depth(ret, depth + 1, f)?;
                 f.write_str(")")
             }
+            PermTypeNode::Builtin(b) => write!(f, "<builtin {}>", b.name()),
             PermTypeNode::Schema(sid) => {
                 let s = self.get_schema(sid);
                 if let Some(m) = s.module {

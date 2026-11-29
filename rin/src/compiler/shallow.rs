@@ -329,7 +329,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
             ExprKind::Field { target, field } => {
                 if let ExprKind::Ident(alias) = target.kind
                     && let Some(export) =
-                        self.resolve_rin_math_export(alias.as_str(), field.as_str())
+                        self.resolve_builtin_module_export(alias.as_str(), field.as_str())
                 {
                     match export {
                         crate::permissions::RinMathExport::Fn(bid) => {

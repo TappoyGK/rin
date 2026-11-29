@@ -94,6 +94,8 @@ pub(crate) struct TypeChecker<'a, 'alloc> {
     local_type_map: RawMap<RawStr, u32>,
     /// ローカル `def` / `defn` 名 -> 推論型。
     local_val_map: RawMap<RawStr, WorkTypeId>,
+    /// 同一評価単位内で宣言されている全 `def` 名（定義前参照が `core` 等へフォールバックするのを防ぐ）。
+    pending_def_names: RawMap<RawStr, Span>,
     /// 定義順の `def` 一覧。
     local_defs: RawVec<LocalDefInfo>,
     /// 定義順の `defn` 一覧。
@@ -137,6 +139,7 @@ pub(crate) fn check_program_work<'a, 'alloc>(
         opts,
         local_type_map: RawMap::new(),
         local_val_map: RawMap::new(),
+        pending_def_names: RawMap::new(),
         local_defs: RawVec::new(),
         local_defns: RawVec::new(),
         imported_modules: RawMap::new(),
@@ -185,6 +188,7 @@ pub(crate) fn resolve_type_expr_perm<'a, 'alloc>(
         },
         local_type_map: RawMap::new(),
         local_val_map: RawMap::new(),
+        pending_def_names: RawMap::new(),
         local_defs: RawVec::new(),
         local_defns: RawVec::new(),
         imported_modules: RawMap::new(),
@@ -314,6 +318,27 @@ impl<'a> TypeChecker<'a, '_> {
                     ));
                 }
                 self.preregister_defn(d.as_ref(), expr.span)?;
+            }
+        }
+
+        // 4.5. 同一評価単位内の `def` 名を収集（定義前参照が `core` 等へフォールバックしないようにする）
+        for expr in exprs {
+            if let ExprKind::Def(d) = expr.kind {
+                let d = d.as_ref();
+                let h = fnv1a_bytes(d.name.as_bytes());
+                if self
+                    .pending_def_names
+                    .get_by(h, |k| k.as_str() == d.name.as_str())
+                    .is_none()
+                    && self
+                        .pending_def_names
+                        .insert_work(self.work, self.core, h, d.name, expr.span, |a, b| {
+                            a.as_str() == b.as_str()
+                        })
+                        .is_none()
+                {
+                    return Err(oom(self.core, expr.span));
+                }
             }
         }
 
