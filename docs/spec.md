@@ -274,7 +274,7 @@ and or deftest ->
 
 **[fn.core]** `import` なしで常に利用できる基本語彙（`core`）は、`[op.arith]`（`+`・`-`・`*`・`/`・`%`）、`[op.cmp]`（`==`・`!=`・`<`・`<=`・`>`・`>=`）、`[op.logic]`（`and`・`or`・`not`）、`[fn.convert]`（`as_f64`・`as_i64`・`ident->text`・`text->ident`）、`[fn.abs]`（`abs`）、および `[fn.list]` の全関数である。
 
-**[fn.builtin-modules]** 副作用を持たない標準ライブラリは、予約接頭辞 `rin:` 配下の純粋組み込みモジュールとして提供する。純粋組み込みモジュールは権限許可（`[env.permissions]`）を要さず、すべての環境で `[expr.module]`・`[env.modules]`・`[env.isolation]` に従って `import` でき、取り込んだ関数は第 1 級関数値として高階関数へ渡せる。ホストからの直接呼び出し（`call_in` / `call_in_ref` / `rin_call_in`）は、ソースで `import` していなくても完全なモジュールパスで参照できる。単相の型・シグネチャを持つ公開シンボルは、型・シグネチャ照会（`fn_sig_in` / `type_of_in` 等）でも未 `import` のまま参照できる。
+**[fn.builtin-modules]** 副作用を持たない標準ライブラリは、予約接頭辞 `rin:` 配下の純粋組み込みモジュールとして提供する。純粋組み込みモジュールは権限許可（`[env.permissions]`）を要さず、すべての環境で `[expr.module]`・`[env.modules]`・`[env.isolation]` に従って `import` でき、取り込んだ関数は第 1 級関数値として高階関数へ渡せる。ホストからの直接呼び出し（`call_in` / `call_in_ref` / `rin_call_in`）は、ソースで `import` していなくても完全なモジュールパスで参照できる。型・シグネチャ照会（`fn_sig_in` / `type_of_in` 等）も、`rin:math` のように型・シグネチャを公開する純粋組み込みモジュールでは未 `import` のまま参照できる（`rin:core` の扱いは `[fn.rin-core]` に従う）。
 
 **[fn.rin-core]** 純粋組み込みモジュール `rin:core`（`[fn.builtin-modules]`）は、`[fn.core]` のすべての組み込み関数（`and`・`or` を含む）を公開する。`rin:core` の公開シンボルは暗黙の `core` と同一の組み込みを指し、同名のユーザー定義や大域 `bind` へ迂回しない。修飾呼び出し（例：`(core.and false (== (/ 1 0) 1))`）は通常の関数呼び出しとしてすべての引数を評価し、短絡評価を行わない。ホストからの `call_in("rin:core", ...)` はソースの `import` や大域環境での隠蔽によらず、常に元の `core` 組み込みを呼び出す。`rin:core` の公開シンボルに対する型・シグネチャ照会（`fn_sig_in` / `type_of_in` 等）は暗黙の `core` に対する `fn_sig` / `type_of` と同じく `None` を返す。
 
