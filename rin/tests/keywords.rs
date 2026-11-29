@@ -43,7 +43,7 @@ const ALL_KEYWORDS: [&str; 32] = [
     "->",
 ];
 
-fn assert_parse_keyword_err(source: &str, expected_col: usize) {
+fn assert_parse_keyword_err_at(source: &str, expected_line: usize, expected_col: usize) {
     let mut alloc = HeapAllocator;
     let mut builder = Builder::new(Limits::default(), &mut alloc);
     let err = builder
@@ -54,28 +54,47 @@ fn assert_parse_keyword_err(source: &str, expected_col: usize) {
     assert_eq!(
         err.at(),
         Span {
-            line: 1,
+            line: expected_line,
             col: expected_col
         },
         "source: {source}"
     );
 }
 
+fn assert_parse_keyword_err(source: &str, expected_col: usize) {
+    assert_parse_keyword_err_at(source, 1, expected_col);
+}
+
 #[test]
 fn all_32_keywords_rejected_in_all_source_binding_positions() {
     for kw in ALL_KEYWORDS {
         assert_parse_keyword_err(&format!("(def {kw} 1)"), 6);
+        assert_parse_keyword_err(&format!("(def {kw} i64 1)"), 6);
         assert_parse_keyword_err(&format!("(defn {kw} () -> i64 1)"), 7);
+        assert_parse_keyword_err(&format!("(defn f (({kw} i64)) -> i64 1)"), 11);
+        assert_parse_keyword_err(&format!("(defn f ((x i64) ({kw} i64)) -> i64 1)"), 19);
         assert_parse_keyword_err(&format!("(fn ({kw}) 1)"), 6);
+        assert_parse_keyword_err(&format!("(fn (x {kw}) 1)"), 8);
         assert_parse_keyword_err(&format!("(fn (({kw} i64)) -> i64 1)"), 7);
+        assert_parse_keyword_err(&format!("(fn ((x i64) ({kw} i64)) -> i64 1)"), 15);
         assert_parse_keyword_err(&format!("(let ({kw} 1) 0)"), 7);
         assert_parse_keyword_err(&format!("(let (x 1 {kw} 2) 0)"), 11);
         assert_parse_keyword_err(&format!("(import {kw})"), 9);
         assert_parse_keyword_err(&format!("(match some(1) (some({kw}) 1) (none 0))"), 22);
+        assert_parse_keyword_err(&format!("(match ok(1) (ok({kw}) 1) (err(_) 0))"), 18);
+        assert_parse_keyword_err(&format!("(match err(1) (err({kw}) 1) (ok(_) 0))"), 20);
+        assert_parse_keyword_err(&format!("(match x (E.A({kw}) 1))"), 15);
+        assert_parse_keyword_err(&format!("(match x (m.E.A({kw}) 1))"), 17);
+        for dt in ["i64", "f64", "bool", "char", "text", "ident", "list"] {
+            assert_parse_keyword_err(&format!("(match '1 ({dt}({kw}) 1) (_ 0))"), 13 + dt.len());
+        }
         if !matches!(kw, "true" | "false" | "none") {
             assert_parse_keyword_err(&format!("(match 1 ({kw} 1))"), 11);
         }
     }
+    // 2 行目以降の行・列位置の検証
+    assert_parse_keyword_err_at("(def x 1)\n  (let (if 1) if)", 2, 9);
+    assert_parse_keyword_err_at("(def x 1)\n(def y 2)\n    (defn and () -> i64 0)", 3, 11);
 }
 
 #[test]
@@ -119,6 +138,25 @@ fn allowed_non_binding_contexts_and_non_keywords() {
 "#;
     let res = builder.eval_ref(src).expect("allowed contexts should pass");
     assert_eq!(res.as_bool(), Some(true));
+
+    // not は予約語ではないため局所束縛でシャドーイングできる（イシュー「現在の問題 2」）
+    let res = builder
+        .eval_ref("(let (not (fn ((p i64)) -> i64 (+ p 1))) (not 1))")
+        .expect("shadowing not should succeed");
+    assert_eq!(res.as_int(), Some(2));
+
+    // 関数値として呼ぶ and・or は短絡評価しない
+    let err = builder
+        .eval_ref("(let (f and) (f false (== (/ 1 0) 1)))")
+        .expect_err("first-class and must evaluate all args");
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+    assert_eq!(err.rule(), "op.arith");
+
+    let err = builder
+        .eval_ref("(let (f or) (f true (== (/ 1 0) 1)))")
+        .expect_err("first-class or must evaluate all args");
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+    assert_eq!(err.rule(), "op.arith");
 }
 
 #[test]
@@ -180,6 +218,24 @@ fn zero_heap_host_api_rejects_all_keywords_without_running_source_or_mutating_en
         machine.call_ref("or", &[t, f]).unwrap().as_bool(),
         Some(true)
     );
+
+    // 予約語より前の束縛に型の誤りや無効な TypeHandle があっても [src.keywords] が優先される
+    let err = machine
+        .eval_with_vals("7", &[("a", "Nosuch", one), ("if", "i64", one)])
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+    assert_eq!(err.rule(), "src.keywords");
+    assert_eq!(err.at(), Span::default());
+
+    let mut other_alloc = HeapAllocator;
+    let mut other_builder = Builder::new(Limits::default(), &mut other_alloc);
+    let foreign_ty = other_builder.resolve_type("i64").expect("foreign i64");
+    let err = machine
+        .eval_with_vals("7", &[("a", foreign_ty, one), ("if", ty_i64, one)])
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Runtime);
+    assert_eq!(err.rule(), "src.keywords");
+    assert_eq!(err.at(), Span::default());
 }
 
 #[cfg(feature = "std-value")]
@@ -225,6 +281,43 @@ fn std_value_host_api_rejects_keywords() {
         assert_eq!(err.rule(), "src.keywords");
         assert_eq!(err.at, Span::default());
     }
+
+    // std-value 経路でも、予約語より前の束縛に型の誤りや別環境の TypeHandle があっても [src.keywords] が優先される
+    let err = machine
+        .eval_with(
+            "7",
+            &[("a", "Nosuch", Value::Int(1)), ("if", "i64", Value::Int(1))],
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Runtime);
+    assert_eq!(err.rule(), "src.keywords");
+    assert_eq!(err.at, Span::default());
+
+    let mut other_alloc = HeapAllocator;
+    let mut other_builder = Builder::new(Limits::default(), &mut other_alloc);
+    let foreign_ty = other_builder.resolve_type("i64").expect("foreign i64");
+    let err = machine
+        .eval_with(
+            "7",
+            &[
+                ("a", foreign_ty, Value::Int(1)),
+                ("if", ty_i64, Value::Int(1)),
+            ],
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Runtime);
+    assert_eq!(err.rule(), "src.keywords");
+    assert_eq!(err.at, Span::default());
+
+    let err = eval_with(
+        "7",
+        &[("a", "Nosuch", Value::Int(1)), ("if", "i64", Value::Int(1))],
+        Limits::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Runtime);
+    assert_eq!(err.rule(), "src.keywords");
+    assert_eq!(err.at, Span::default());
 }
 
 #[test]

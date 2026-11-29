@@ -446,8 +446,7 @@ impl<'a> EnvState<'a> {
             self.pool.release_val(last);
             return Ok(exported);
         }
-        let mut extra_exprs = RawVec::<(&str, crate::ast::TypeExpr)>::new();
-        for (bname, bty, _) in bindings {
+        for (bname, _, _) in bindings {
             if crate::lexer::is_keyword(bname) {
                 return Err(Error::new(
                     "src.keywords",
@@ -456,6 +455,9 @@ impl<'a> EnvState<'a> {
                     format!("cannot bind reserved keyword '{bname}'"),
                 ));
             }
+        }
+        let mut extra_exprs = RawVec::<(&str, crate::ast::TypeExpr)>::new();
+        for (bname, bty, _) in bindings {
             let te = match parse_type_expr_work(bty, &mut self.pool.work, &mut self.pool.core) {
                 Ok(te) => te,
                 Err(_) => return Err(self.pool.core.error.to_owned_error()),

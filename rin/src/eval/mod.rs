@@ -61,6 +61,16 @@ pub fn eval_with_allocator(
     limits: Limits,
     alloc: &mut dyn Allocator,
 ) -> Result<Value, Error> {
+    for (k, _, _) in bindings {
+        if crate::lexer::is_keyword(k) {
+            return Err(Error::new(
+                "src.keywords",
+                ErrorKind::Runtime,
+                Span::default(),
+                format!("cannot bind reserved keyword '{k}'"),
+            ));
+        }
+    }
     let mut builder = Builder::new(limits, alloc);
     for (k, ty, v) in bindings {
         builder.bind(k, *ty, v)?;
