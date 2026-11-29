@@ -465,7 +465,12 @@ impl<'a> ImportsIter<'a> {
             Some(b) if is_ident_start(b) => {
                 let kw_span = self.scanner.span();
                 let Some((kw, _)) = self.scanner.read_ident() else {
-                    unreachable!();
+                    return Err(ImportParseError::new(
+                        "expr.module",
+                        ErrorKind::Parse,
+                        kw_span,
+                        "expected ')', 'as', or '(' in import",
+                    ));
                 };
                 if kw != "as" {
                     return Err(ImportParseError::new(

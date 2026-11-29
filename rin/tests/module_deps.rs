@@ -104,6 +104,43 @@ fn path_validation_and_rin_prefix_reservation() {
         assert_eq!(eval_err.at(), Span { line: 1, col }, "src: {src}");
     }
 
+    // 段階 4 指摘 1: パスの直後に `-` と数字が続く場合もパニックせず [expr.module] 構文エラー
+    for src in ["(import a -1)", "(import a -1a)", "(import a -1 as b)"] {
+        let parse_err = parse_imports_iter(src)
+            .next()
+            .unwrap()
+            .expect_err(&format!("expected parse_imports_iter error for {src}"));
+        assert_eq!(parse_err.kind, ErrorKind::Parse, "src: {src}");
+        assert_eq!(parse_err.rule(), "expr.module", "src: {src}");
+        assert_eq!(parse_err.at, Span { line: 1, col: 11 }, "src: {src}");
+
+        let eval_err = b
+            .eval_ref(src)
+            .expect_err(&format!("expected eval_ref error for {src}"));
+        assert_eq!(eval_err.kind(), ErrorKind::Parse, "src: {src}");
+        assert_eq!(eval_err.rule(), "expr.module", "src: {src}");
+        assert_eq!(eval_err.at(), Span { line: 1, col: 11 }, "src: {src}");
+
+        let c_src = CString::new(src).unwrap();
+        let mut imp_count = 99usize;
+        let mut name_count = 99usize;
+        let rc = unsafe {
+            rin_parse_imports(
+                ptr::null_mut(),
+                c_src.as_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut imp_count,
+                ptr::null_mut(),
+                0,
+                &mut name_count,
+            )
+        };
+        assert_eq!(rc, -1, "src: {src}");
+        assert_eq!(imp_count, 99, "src: {src}");
+        assert_eq!(name_count, 99, "src: {src}");
+    }
+
     // 指摘 6: `rin:core` の `and`/`or` 例外は置かず [src.keywords] で拒否
     let err = b.eval_ref("(import rin:core (and))").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Parse);
