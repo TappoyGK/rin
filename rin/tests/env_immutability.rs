@@ -125,7 +125,7 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.defn");
 
-    let e = b.bind("pi", "i64", &Value::Int(3)).unwrap_err();
+    let e = b.bind("abs", "i64", &Value::Int(3)).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.def");
     assert_eq!((e.at.line, e.at.col), (0, 0));

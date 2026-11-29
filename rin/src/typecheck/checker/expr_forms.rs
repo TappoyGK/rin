@@ -326,11 +326,7 @@ impl<'a> TypeChecker<'a, '_> {
                 .wpool
                 .alloc_node(self.work, self.core, WorkTypeNode::Perm(vb.ty), span);
         }
-        // 4. 組み込み定数 `pi`
-        if name == "pi" {
-            return Ok(WTY_F64);
-        }
-        // 5. 組み込み関数
+        // 4. `core` 組み込み関数
         if let Some(b) = lookup_builtin_by_name(name) {
             return self
                 .wpool
@@ -374,10 +370,7 @@ impl<'a> TypeChecker<'a, '_> {
             .as_slice()
             .iter()
             .map(|(n, _, _, _)| n.as_str());
-        let builtins_iter = BuiltinId::ALL
-            .iter()
-            .map(|b| b.name())
-            .chain(std::iter::once("pi"));
+        let builtins_iter = BuiltinId::CORE_ALL.iter().map(|b| b.name());
         if self.opts.module_name.is_none() {
             let root_vals = self.env.iter_root_val_names();
             let root_imports = self.env.iter_root_import_names();

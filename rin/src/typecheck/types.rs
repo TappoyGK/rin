@@ -21,6 +21,8 @@ pub(crate) const TY_TEXT: TypeId = TypeId(5);
 pub(crate) const TY_IDENT: TypeId = TypeId(6);
 pub(crate) const TY_DATUM: TypeId = TypeId(7);
 pub(crate) const PRIMITIVE_TYPE_COUNT: usize = 8;
+/// 静的関数型 `(fn (f64) -> f64)` 用の予約 `TypeId`（未登録の純粋組み込みモジュール照会用）。
+pub(crate) const TY_FN_F64_TO_F64: TypeId = TypeId(u32::MAX);
 
 /// 永続領域上の固有スキーマ型 ID（`defschema` ごとに一意）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -281,6 +283,7 @@ impl TypeEnv {
                 TY_TEXT => PermTypeNode::Text,
                 TY_IDENT => PermTypeNode::Ident,
                 TY_DATUM => PermTypeNode::Datum,
+                TY_FN_F64_TO_F64 => math_unary_fn_type_node(),
                 _ => unreachable!("invalid TypeId"),
             }
         }
@@ -652,6 +655,22 @@ impl TypeEnv {
             .filter_map(|slot| slot.as_ref().map(|(m, _)| m.name.as_str()))
     }
 
+    /// 候補提示用の利用可能モジュール名一覧（未登録の純粋組み込み・許可済み権限付き組み込みを含む）。
+    pub(crate) fn iter_module_names_with_builtins(&self) -> impl Iterator<Item = &str> + '_ {
+        let pending_math = self
+            .lookup_module("rin:math")
+            .is_none()
+            .then_some("rin:math");
+        let pending_io = (self
+            .permissions
+            .is_enabled(crate::permissions::Permission::Io)
+            && self.lookup_module("rin:io").is_none())
+        .then_some("rin:io");
+        self.iter_module_names()
+            .chain(pending_math)
+            .chain(pending_io)
+    }
+
     /// 失敗時の巻き戻し用スナップショットを取得する。
     pub(crate) fn snapshot(&self) -> TypeEnvSnapshot {
         TypeEnvSnapshot {
@@ -752,6 +771,29 @@ impl TypeEnv {
                 }
             }
         }
+    }
+}
+
+/// `rin:math` の単項 `f64 -> f64` 関数用の静的シグネチャ（ゼロ確保・不変）。
+struct SyncMathUnaryParams([(RawStr, TypeId); 1]);
+// SAFETY: 不変の静的文字列リテラル `"x"` のみを参照するためスレッド間共有安全。
+unsafe impl Sync for SyncMathUnaryParams {}
+
+static MATH_UNARY_PARAMS: SyncMathUnaryParams =
+    SyncMathUnaryParams([(RawStr::from_static("x"), TY_F64)]);
+static MATH_UNARY_PARAM_TYPES: [TypeId; 1] = [TY_F64];
+
+pub(crate) fn math_unary_fn_sig() -> FnSig {
+    FnSig {
+        params: RawVec::from_static(&MATH_UNARY_PARAMS.0),
+        ret: TY_F64,
+    }
+}
+
+pub(crate) fn math_unary_fn_type_node() -> PermTypeNode {
+    PermTypeNode::Fn {
+        params: RawVec::from_static(&MATH_UNARY_PARAM_TYPES),
+        ret: TY_F64,
     }
 }
 

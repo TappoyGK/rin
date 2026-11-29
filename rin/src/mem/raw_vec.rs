@@ -130,6 +130,22 @@ impl<T> RawVec<T> {
         }
     }
 
+    /// 静的スライスから読み取り専用の `RawVec` をゼロ確保で構築する（`push` / 解放不可）。
+    #[inline]
+    pub const fn from_static(slice: &'static [T]) -> Self {
+        if slice.is_empty() {
+            Self::new()
+        } else {
+            // SAFETY: 非空 `&'static [T]` のポインタは非 NULL でプログラム終了まで有効。
+            Self {
+                ptr: unsafe { NonNull::new_unchecked(slice.as_ptr().cast_mut()) },
+                len: slice.len() as u32,
+                cap: slice.len() as u32,
+                _marker: PhantomData,
+            }
+        }
+    }
+
     #[inline(always)]
     pub fn len(&self) -> usize {
         self.len as usize

@@ -5,8 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use rin::ffi::{
-    RinAllocator, RinErrorKind, RinMathFma, rin_as_float, rin_bind, rin_config_default, rin_drop,
-    rin_eval, rin_float, rin_free, rin_freeze, rin_last_error, rin_math_fma, rin_new,
+    RinAllocator, RinErrorKind, RinMathFma, rin_as_float, rin_bind, rin_build, rin_config_default,
+    rin_drop, rin_eval, rin_float, rin_free, rin_freeze, rin_last_error, rin_math_fma, rin_new,
     rin_set_math_fma,
 };
 use rin::math::{self, MathFma};
@@ -45,11 +45,13 @@ fn trig_matches_shared_vectors_strict_and_fused() {
     let mut alloc_s = HeapAllocator;
     let mut machine_s = Builder::new(Config::default(), &mut alloc_s);
     assert_eq!(machine_s.math_fma(), MathFma::Strict);
+    machine_s.eval("(import rin:math)").unwrap();
 
     let mut alloc_f = HeapAllocator;
     let mut machine_f = Builder::new(Config::default(), &mut alloc_f);
     machine_f.set_math_fma(MathFma::Fused);
     assert_eq!(machine_f.math_fma(), MathFma::Fused);
+    machine_f.eval("(import rin:math)").unwrap();
 
     for (lineno, line) in content.lines().enumerate() {
         let trimmed = line.trim();
@@ -85,7 +87,7 @@ fn trig_matches_shared_vectors_strict_and_fused() {
         let name = format!("x_{count}");
         machine_s.bind(&name, "f64", &Value::Float(x)).unwrap();
         machine_f.bind(&name, "f64", &Value::Float(x)).unwrap();
-        let src = format!("({func} {name})");
+        let src = format!("(math.{func} {name})");
         let Value::Float(eval_s) = machine_s.eval(&src).unwrap() else {
             panic!("expected float");
         };
@@ -156,12 +158,13 @@ fn c_ffi_math_fma_api() {
         assert_eq!(rin_math_fma(m), RinMathFma::Fused);
 
         // Strict と Fused で結果が 1 bit 分かれる入力を bind して、設定が評価に効くことを確かめる。
+        assert!(rin_build(m, c"(import rin:math)".as_ptr()).ok);
         let input = rin_float(m, f64::from_bits(0x3fcb_a7ce_3783_fd35));
         assert!(rin_bind(m, c"x".as_ptr(), c"f64".as_ptr(), input));
         rin_drop(m, input);
         assert!(rin_freeze(m));
 
-        let res_fused = rin_eval(m, c"(sin x)".as_ptr());
+        let res_fused = rin_eval(m, c"(math.sin x)".as_ptr());
         assert!(res_fused.ok);
         assert!(rin_last_error(m).is_null());
         let mut out_fused = 0.0;
@@ -170,7 +173,7 @@ fn c_ffi_math_fma_api() {
 
         assert!(rin_set_math_fma(m, RinMathFma::Strict as i32));
         assert_eq!(rin_math_fma(m), RinMathFma::Strict);
-        let res_strict = rin_eval(m, c"(sin x)".as_ptr());
+        let res_strict = rin_eval(m, c"(math.sin x)".as_ptr());
         assert!(res_strict.ok);
         let mut out_strict = 0.0;
         assert!(rin_as_float(m, res_strict.value, &mut out_strict));

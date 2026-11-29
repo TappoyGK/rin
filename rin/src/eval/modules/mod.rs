@@ -54,10 +54,6 @@ impl EnvState<'_> {
                 format_args!("module '{name}' is already loaded"),
             ));
         }
-        if let Err(e) = self.ensure_enabled_builtin_modules() {
-            self.pool.core.error.resolve_module(Some(name));
-            return Err(e);
-        }
         let mod_id = match self.modules.ensure_module(&mut self.pool, name) {
             Ok(id) => id,
             Err(e) => {
@@ -66,10 +62,22 @@ impl EnvState<'_> {
             }
         };
         let mark = self.pool.work.mark(&self.pool.core);
+        let exprs =
+            match parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false) {
+                Ok(e) => e,
+                Err(e) => {
+                    self.pool.work.rewind(&mut self.pool.core, mark);
+                    self.pool.core.error.resolve_module(Some(name));
+                    return Err(e);
+                }
+            };
+        if let Err(e) = self.ensure_builtin_modules_for_exprs(exprs.as_slice()) {
+            self.pool.work.rewind(&mut self.pool.core, mark);
+            self.pool.core.error.resolve_module(Some(name));
+            return Err(e);
+        }
         let type_snap = self.type_env.snapshot();
         let chunk = match (|| {
-            let exprs =
-                parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
             check_program_work(
                 exprs.as_slice(),
                 &mut self.type_env,
@@ -198,6 +206,26 @@ impl EnvState<'_> {
         frozen: bool,
     ) -> Result<Value, Error> {
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
+            if mod_name == "rin:math" {
+                let Some(exp) = lookup_rin_math_export(fn_name) else {
+                    let out = self.pool.core.error.begin_msg(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        Span::default(),
+                    );
+                    let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                    write_available(out, "exports", RIN_MATH_EXPORT_NAMES.into_iter());
+                    return Err(self.pool.core.error.to_owned_error());
+                };
+                return match exp {
+                    RinMathExport::Fn(bid) => {
+                        self.call_rval(RVal::Builtin(bid), Some(math_unary_fn_sig()), args, frozen)
+                    }
+                    RinMathExport::ConstF64(v) => {
+                        self.call_rval(RVal::Float(v), None, args, frozen)
+                    }
+                };
+            }
             if let Some(perm) = builtin_module_permission(mod_name) {
                 if !self.permissions.is_enabled(perm) {
                     let out = self.pool.core.error.begin_msg(

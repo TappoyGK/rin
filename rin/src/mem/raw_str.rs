@@ -20,6 +20,20 @@ impl RawStr {
         }
     }
 
+    /// 静的文字列リテラルからゼロ確保で構築する（不変・解放不要）。
+    #[inline]
+    pub const fn from_static(s: &'static str) -> Self {
+        if s.is_empty() {
+            Self::empty()
+        } else {
+            // SAFETY: 非空 `&'static str` のポインタは非 NULL でプログラム終了まで有効。
+            Self {
+                ptr: unsafe { NonNull::new_unchecked(s.as_ptr().cast_mut()) },
+                len: s.len(),
+            }
+        }
+    }
+
     /// 既に有効な UTF-8 バイトスライス（`WorkArena` や入力 `&str` 上）から構築する。
     ///
     /// # Safety

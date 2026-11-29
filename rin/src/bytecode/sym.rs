@@ -24,12 +24,7 @@ pub(crate) enum BuiltinId {
     Not,
     AsF64,
     AsI64,
-    Sin,
-    Cos,
-    Sqrt,
     Abs,
-    Floor,
-    Ceil,
     List,
     Len,
     IsEmpty,
@@ -63,7 +58,16 @@ pub(crate) enum BuiltinId {
     ArrayToList,
     IdentToText,
     TextToIdent,
+    // ここから下は組み込みモジュール（`rin:math` 等）専用の組み込み関数 ID（`core` 大域表には置かない）。
+    Sin,
+    Cos,
+    Sqrt,
+    Floor,
+    Ceil,
 }
+
+/// `core`（`import` 不要の基本語彙）に属する組み込み関数の個数。
+pub(crate) const CORE_BUILTIN_COUNT: usize = BuiltinId::TextToIdent as usize + 1;
 
 impl BuiltinId {
     pub const ALL: &[Self] = &[
@@ -83,12 +87,7 @@ impl BuiltinId {
         Self::Not,
         Self::AsF64,
         Self::AsI64,
-        Self::Sin,
-        Self::Cos,
-        Self::Sqrt,
         Self::Abs,
-        Self::Floor,
-        Self::Ceil,
         Self::List,
         Self::Len,
         Self::IsEmpty,
@@ -122,7 +121,15 @@ impl BuiltinId {
         Self::ArrayToList,
         Self::IdentToText,
         Self::TextToIdent,
+        Self::Sin,
+        Self::Cos,
+        Self::Sqrt,
+        Self::Floor,
+        Self::Ceil,
     ];
+
+    /// `core` に属する組み込み関数一覧（先頭 `CORE_BUILTIN_COUNT` 個）。
+    pub const CORE_ALL: &[Self] = Self::ALL.split_at(CORE_BUILTIN_COUNT).0;
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -185,9 +192,8 @@ impl BuiltinId {
     }
 }
 
-/// 静的シンボル（組み込み関数 53 個 + `pi`）の総数。`Builder::new` でメモリを確保しないために固定 ID を割り当てる。
-pub(crate) const PI_SYM_ID: u32 = BuiltinId::ALL.len() as u32;
-pub(crate) const STATIC_SYM_COUNT: u32 = PI_SYM_ID + 1;
+/// `core` 静的シンボル（組み込み関数 50 個）の総数。`Builder::new` でメモリを確保しないために固定 ID を割り当てる。
+pub(crate) const STATIC_SYM_COUNT: u32 = CORE_BUILTIN_COUNT as u32;
 
 pub(crate) fn static_sym_id(name: &str) -> Option<u32> {
     match name {
@@ -207,12 +213,7 @@ pub(crate) fn static_sym_id(name: &str) -> Option<u32> {
         "not" => Some(BuiltinId::Not as u32),
         "as_f64" => Some(BuiltinId::AsF64 as u32),
         "as_i64" => Some(BuiltinId::AsI64 as u32),
-        "sin" => Some(BuiltinId::Sin as u32),
-        "cos" => Some(BuiltinId::Cos as u32),
-        "sqrt" => Some(BuiltinId::Sqrt as u32),
         "abs" => Some(BuiltinId::Abs as u32),
-        "floor" => Some(BuiltinId::Floor as u32),
-        "ceil" => Some(BuiltinId::Ceil as u32),
         "list" => Some(BuiltinId::List as u32),
         "len" => Some(BuiltinId::Len as u32),
         "is_empty" => Some(BuiltinId::IsEmpty as u32),
@@ -246,20 +247,12 @@ pub(crate) fn static_sym_id(name: &str) -> Option<u32> {
         "array->list" => Some(BuiltinId::ArrayToList as u32),
         "ident->text" => Some(BuiltinId::IdentToText as u32),
         "text->ident" => Some(BuiltinId::TextToIdent as u32),
-        "pi" => Some(PI_SYM_ID),
         _ => None,
     }
 }
 
 pub(crate) fn static_sym_name(id: u32) -> Option<&'static str> {
-    let idx = id as usize;
-    if idx < BuiltinId::ALL.len() {
-        Some(BuiltinId::ALL[idx].name())
-    } else if id == PI_SYM_ID {
-        Some("pi")
-    } else {
-        None
-    }
+    BuiltinId::CORE_ALL.get(id as usize).map(|b| b.name())
 }
 
 /// 永続領域 (`PermArena`) と凍結後一時作業領域 (`WorkArena`) の 2 層で構成するシンボル表。

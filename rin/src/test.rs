@@ -381,6 +381,9 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
     for &i in &sorted_indices {
         for (dep, at) in &dependencies[i] {
             if crate::lexer::is_builtin_module_path(dep) {
+                if crate::permissions::is_pure_builtin_module(dep) {
+                    continue;
+                }
                 if crate::permissions::builtin_module_permission(dep).is_some() {
                     return Err(Box::new(SourceError {
                         source: modules[i].0.into(),
@@ -414,9 +417,10 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
     for _ in 0..modules.len() {
         let picked = sorted_indices.iter().copied().find(|&i| {
             !done.contains(&i)
-                && dependencies[i]
-                    .iter()
-                    .all(|(dep, _)| done.contains(&names[dep.as_str()]))
+                && dependencies[i].iter().all(|(dep, _)| {
+                    crate::permissions::is_pure_builtin_module(dep)
+                        || done.contains(&names[dep.as_str()])
+                })
         });
         if let Some(i) = picked {
             done.insert(i);

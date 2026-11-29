@@ -365,6 +365,9 @@ impl EnvState<'_> {
             for &(imp, _) in infos.as_slice()[idx].imports.as_slice() {
                 let dep = imp.path.as_str();
                 if crate::lexer::is_builtin_module_path(dep) {
+                    if is_pure_builtin_module(dep) {
+                        continue;
+                    }
                     if let Some(perm) = builtin_module_permission(dep) {
                         if !self.permissions.is_enabled(perm) {
                             let e = self.pool.core.err_fmt(
@@ -602,7 +605,14 @@ impl EnvState<'_> {
         }
 
         // 4. 本体実行前の衝突・列挙名不足検査（トポロジカル順）
-        self.ensure_enabled_builtin_modules()?;
+        for &idx in order.as_slice() {
+            for &(imp, _) in infos.as_slice()[idx].imports.as_slice() {
+                let dep = imp.path.as_str();
+                if crate::lexer::is_builtin_module_path(dep) {
+                    self.ensure_builtin_module(dep)?;
+                }
+            }
+        }
         self.preflight_check_collisions(modules, order.as_slice(), infos.as_slice(), &name_to_idx)?;
 
         // 5. 依存順に実行し、途中失敗時は今回追加した全モジュール・型・環境を取り消す

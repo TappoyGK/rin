@@ -435,5 +435,5 @@ impl<'a> TypeChecker<'a, '_> {
 #[inline]
 fn lookup_builtin_by_name(name: &str) -> Option<BuiltinId> {
     let id = crate::bytecode::static_sym_id(name)?;
-    BuiltinId::ALL.get(id as usize).copied()
+    BuiltinId::CORE_ALL.get(id as usize).copied()
 }
