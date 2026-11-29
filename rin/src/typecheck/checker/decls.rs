@@ -642,15 +642,21 @@ impl<'a> TypeChecker<'a, '_> {
                             ),
                         ))
                     }
-                    BindingOrigin::Local(prev_span) => Err(self.core.err_fmt(
-                        "expr.module",
-                        ErrorKind::Runtime,
-                        span,
-                        format_args!(
-                            "import alias '{name}' conflicts with existing definition at {}:{}",
-                            prev_span.line, prev_span.col
-                        ),
-                    )),
+                    BindingOrigin::Local(prev_span) => {
+                        let new_path = self
+                            .env
+                            .get_module(slot_idx)
+                            .map_or("?", |m| m.name.as_str());
+                        Err(self.core.err_fmt(
+                            "expr.module",
+                            ErrorKind::Runtime,
+                            span,
+                            format_args!(
+                                "import alias '{name}' for '{new_path}' conflicts with existing definition at {}:{}",
+                                prev_span.line, prev_span.col
+                            ),
+                        ))
+                    }
                 };
             }
         }
@@ -771,15 +777,21 @@ impl<'a> TypeChecker<'a, '_> {
                             ),
                         ))
                     }
-                    BindingOrigin::Local(prev_span) => Err(self.core.err_fmt(
-                        "expr.module",
-                        ErrorKind::Runtime,
-                        span,
-                        format_args!(
-                            "imported symbol '{name}' conflicts with existing definition at {}:{}",
-                            prev_span.line, prev_span.col
-                        ),
-                    )),
+                    BindingOrigin::Local(prev_span) => {
+                        let new_path = self
+                            .env
+                            .get_module(slot_idx)
+                            .map_or("?", |m| m.name.as_str());
+                        Err(self.core.err_fmt(
+                            "expr.module",
+                            ErrorKind::Runtime,
+                            span,
+                            format_args!(
+                                "imported symbol '{name}' from '{new_path}' conflicts with existing definition at {}:{}",
+                                prev_span.line, prev_span.col
+                            ),
+                        ))
+                    }
                 };
             }
         }
@@ -874,15 +886,21 @@ impl<'a> TypeChecker<'a, '_> {
                         ),
                     ))
                 }
-                BindingOrigin::Local(prev_span) => Err(self.core.err_fmt(
-                    "expr.module",
-                    ErrorKind::Runtime,
-                    span,
-                    format_args!(
-                        "imported type '{name}' conflicts with existing type definition at {}:{}",
-                        prev_span.line, prev_span.col
-                    ),
-                )),
+                BindingOrigin::Local(prev_span) => {
+                    let new_path = self
+                        .env
+                        .get_module(slot_idx)
+                        .map_or("?", |m| m.name.as_str());
+                    Err(self.core.err_fmt(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        span,
+                        format_args!(
+                            "imported type '{name}' from '{new_path}' conflicts with existing type definition at {}:{}",
+                            prev_span.line, prev_span.col
+                        ),
+                    ))
+                }
             };
         }
         if self

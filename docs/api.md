@@ -67,8 +67,8 @@ impl<'a> Machine<'a> {
 - `Builder::new` / `Builder::with_memory_config`：読み込み段階の環境を生成する。`with_memory_config` で 3 領域（永続・オブジェクト・作業）のチャンクサイズ設定 `MemoryConfig` を指定できる。
 - `Builder::bind` / `Builder::bind_val`：ホストの値（`bind` は所有値 `Value` を内部プールへ取り込み、`bind_val` はプール上の `Val` を retain して共有参照する）を型 `ty`（`TypeArg`：型式文字列 `&str` または `Builder::resolve_type` で事前解決した `TypeHandle`）で検証し、大域変数 `name` として束縛する。`name` が `[src.keywords]` の予約語である場合は環境を変更せず `[src.keywords]` の実行時エラー（位置 `0:0`）、型が一致しない場合や無効な `TypeHandle` の場合は `[type.boundary]` の実行時エラー（位置 `0:0`）、既存の大域束縛・大域 `import` 束縛・組み込み名と衝突する場合は `[expr.def]` の実行時エラー（位置 `0:0`）を返す（読み込んだだけで `import` していないモジュール名とは衝突しない）。
 - `Builder::load_module` / `Builder::load_module_ref`：完全パス `name`（`[接頭辞:]セグメント(/セグメント)*`）のモジュールを読み込んで評価する。パス規則違反、予約接頭辞 `rin:` の使用、または登録済みモジュールパスとの重複は実行時エラー（`[expr.module]`、位置 `0:0`）を返す（大域の値や組み込み名とは照合しない）。読み込みに失敗したモジュールは登録されず、同じ名前で再試行できる。
-- `Builder::load_modules` / `Builder::load_modules_ref`：複数モジュール `modules: &[(&str, &str)]` を依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする。どのモジュールの本体も実行する前に、全入力のパス規則・`rin:` 接頭辞予約・重複・登録済み衝突・全ソースの構文と先頭 `import` 位置・依存の存在・未知 `rin:`・循環（完全パスと `import` 位置の経路を報告）・宣言と `export` 先読みによる衝突および列挙名不足をすべて検査する。途中失敗時は今回の呼び出しで追加したモジュール・型・公開表・束縛をすべて取り消し、呼び出し前の状態を維持する（`PermArena` への追記分のみ既存契約どおり回収されない）。
-- `parse_imports_iter(source: &str)`（ゼロヒープ・常時利用可能）および `parse_imports(source: &str) -> Result<Vec<ImportSpec>, Error>`（`std-value` フィーチャ）：ソース先頭の連続する `(import ...)` の並びだけを抽出し、出現順にパス・取り込み形態（末尾名・指定別名・列挙・`as *`）・位置（`Span`）を返す（`rin:` 付きもそのまま返す）。先頭の並び内の不正な `import`（パス規則・空列挙・`[src.keywords]` 違反（`rin:core` の `and`/`or` 例外あり））はエラーとするが、後続の本体の構文・型検査や後置 `import`・依存先の存在確認・衝突検査は行わないため、抽出成功はファイル全体の妥当性を意味しない。
+- `Builder::load_modules` / `Builder::load_modules_ref`：複数モジュール `modules: &[(&str, &str)]` を依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする。すでに登録済みのモジュールは依存を満たすものとして参照し、再実行しない。どのモジュールの本体も実行する前に、全入力のパス規則・`rin:` 接頭辞予約・重複・登録済み衝突・全ソースの構文と先頭 `import` 位置・依存の存在・未知 `rin:`・循環（完全パスと `import` 位置の経路を報告）・宣言と `export` 先読みによる衝突および列挙名不足をすべて検査する。実行前検査のエラーはすべて `[expr.module]` とし、入力内の重複および登録済みモジュールとの衝突は位置 `0:0`、依存の欠落・循環・未知 `rin:` は該当 `import` の位置で報告する。依存解析・並べ替えの作業領域（`WorkArena`）および永続領域（`PermArena`）への追記も `Limits` の資源上限の対象となる。途中失敗時は今回の呼び出しで追加したモジュール・型・公開表・束縛をすべて取り消し、呼び出し前の状態を維持するため、同じ名前で再試行できる（`PermArena` への追記分のみ既存契約どおり回収されない）。
+- `parse_imports_iter(source: &str) -> ImportsIter<'_>`（ゼロヒープ・常時利用可能）および `parse_imports(source: &str) -> Result<Vec<ImportSpec>, Error>`（`std-value` フィーチャ）：ソース先頭の連続する `(import ...)` の並びだけを抽出し、出現順にパス・取り込み形態（末尾名・指定別名・列挙・`as *`）・位置（`Span`）を返す（`rin:` 付きもそのまま返す）。先頭の並び内の不正な `import`（パス規則・空列挙・`[src.keywords]` 違反）はエラーとするが、後続の本体の構文・型検査や後置 `import`・依存先の存在確認・衝突検査は行わないため、抽出成功はファイル全体の妥当性を意味しない。
 - `Builder::eval`：読み込み段階でソースを評価する（先頭の `import` とトップレベルの `def`・`defn`・`defschema` 等を許可する）。途中でエラーになった場合、その評価中に追加した大域束縛・`import` は追加のメモリ確保なしで取り消される。
 - **永続領域の追記特性**：読み込み段階（`Builder`）の評価では、初めて現れる大域名とモジュール名（定義か参照かを問わず、エラーになった評価も含む）、構造体リテラルに初めて現れる構造体名・フィールド名、および関数リテラル（`fn` / `defn`）のたびに永続領域（`PermArena`）へ追記され、`Builder` / `Machine` が破棄されるまで回収されない（失敗した評価で追加された大域束縛の値スロットは取り消し時に解放される）。反復評価は凍結後の `Machine` で行い、ホットリロード時は新しい `Builder` を作り直すこと。
 - `Builder::into_machine` / `Builder::freeze`：大域環境と読み込み済みモジュール、および永続領域（`PermArena`）を凍結し、実行段階の `Machine` を返す。`into_machine` は失敗しないゼロヒープ API、`freeze` は `std-value` フィーチャ有効時の `Result` ラッパー（現行実装では常に `Ok` を返す）。
@@ -107,6 +107,7 @@ pub fn value_ref(&self, v: Val) -> ValueRef<'_>
 pub fn resolve_type(&mut self, type_expr: &str) -> Result<TypeHandle, ErrorRef<'_>>
 pub fn bind_val<T: TypeArg>(&mut self, name: &str, ty: T, val: Val) -> Result<(), ErrorRef<'_>>
 pub fn load_module_ref(&mut self, name: &str, source: &str) -> Result<(), ErrorRef<'_>>
+pub fn load_modules_ref(&mut self, modules: &[(&str, &str)]) -> Result<(), ErrorRef<'_>>
 pub fn eval_ref(&mut self, source: &str) -> Result<ValueRef<'_>, ErrorRef<'_>>
 pub fn fn_sig(&self, fn_name: &str) -> Option<FnSigRef<'_>>
 pub fn fn_sig_in(&self, mod_name: &str, fn_name: &str) -> Option<FnSigRef<'_>>
@@ -140,6 +141,60 @@ pub fn type_of_in(&self, mod_name: &str, name: &str) -> Option<TypeRef<'_>>
   - `Display` もシステムヒープを使わず `fmt::Write` へ直接出力する。`std-value` フィーチャ有効時は `to_value(&self) -> Value` で所有値へ変換できる。
 - **`ErrorRef<'_>`**：
   - マシン内のインラインエラーストアを参照する借用エラービュー（`kind`・`at`・`rule`・`message`・`module`・`backtrace_len`・`omitted_frames`・`write_backtrace`）。次の可変操作まで有効。`Display` を含めシステムヒープを一切使わない。`std-value` フィーチャ有効時は `to_error(&self) -> Error` で所有型 `Error` へ変換できる。
+- **`parse_imports_iter` / `parse_imports` の公開型**：
+
+```rust
+// 常に利用可能（ゼロヒープ）
+pub fn parse_imports_iter(source: &str) -> ImportsIter<'_>
+
+pub struct ImportsIter<'a> { /* ... */ } // Iterator<Item = Result<ImportRef<'a>, ImportParseError>>
+
+pub struct ImportRef<'a> {
+    pub path: &'a str,           // モジュールパス文字列（元 source の借用）
+    pub path_range: (usize, usize), // 元 source 内のバイト範囲 (start, end)
+    pub span: Span,              // `(import ...)` の開き括弧 `(` の位置
+    pub path_span: Span,         // モジュールパス開始位置
+    pub kind: ImportKindRef<'a>,
+}
+
+pub enum ImportKindRef<'a> {
+    Tail { alias: &'a str, alias_range: (usize, usize) },
+    Alias { alias: &'a str, alias_range: (usize, usize), alias_span: Span },
+    Names(ImportNamesIter<'a>),
+    Glob,
+}
+
+pub struct ImportNamesIter<'a> { /* ... */ } // Iterator<Item = ImportNameRef<'a>>
+
+pub struct ImportNameRef<'a> {
+    pub name: &'a str,
+    pub range: (usize, usize), // 元 source 内のバイト範囲 (start, end)
+    pub span: Span,            // 名前の開始位置
+}
+
+pub struct ImportParseError {
+    pub kind: ErrorKind,
+    pub at: Span,
+    // rule(&self) -> &'static str, message(&self) -> &str,
+    // std-value 有効時: to_error(&self) -> Error
+}
+
+// std-value フィーチャ有効時（所有型）
+pub fn parse_imports(source: &str) -> Result<Vec<ImportSpec>, Error>
+
+pub struct ImportSpec {
+    pub path: String,
+    pub span: Span,
+    pub kind: ImportSpecKind,
+}
+
+pub enum ImportSpecKind {
+    Tail { alias: String },
+    Alias { alias: String },
+    Names(Vec<String>),
+    Glob,
+}
+```
 
 ### 数学関数の直接呼び出しと `MathFma`
 
@@ -373,6 +428,10 @@ pub fn rin::fmt::format(source: &str) -> Result<String, Error>;
 - `RinType`：`{ uint32_t id; uint64_t env_id; }`（`rin_resolve_type` で事前解決した型ハンドル。取得元の `Rin` でのみ有効であり、別の `Rin` で取得したハンドルや範囲外・ゼロ初期化した値を `rin_bind_resolved` / `rin_eval_with_resolved` に渡すと `[type.boundary]` の実行時エラー（位置 `0:0`）となる）
 - `RinBinding`：`{ const char *name; const char *type_expr; const RinValue *value; }`
 - `RinResolvedBinding`：`{ const char *name; RinType ty; const RinValue *value; }`
+- `RinModuleSource`：`{ const char *name; const char *source; }`（`rin_load_modules` に渡す 1 件のモジュール定義。`name` は完全なモジュールパス、`source` はモジュールソースで、いずれも NUL 終端 UTF-8）
+- `RinImportKind`：`RIN_IMPORT_TAIL = 0`（末尾名）、`RIN_IMPORT_ALIAS = 1`（指定別名）、`RIN_IMPORT_NAMES = 2`（列挙）、`RIN_IMPORT_GLOB = 3`（`as *`）
+- `RinImportNameSlice`：`{ size_t offset; size_t len; size_t line; size_t col; }`（`rin_parse_imports` の列挙名 1 件。`offset`/`len` は元 `source` 内のバイト開始位置と長さ、`line`/`col` はその名前トークンの 1 始まり行・UTF-8 バイト列）
+- `RinImportSpec`：`{ size_t path_offset; size_t path_len; size_t line; size_t col; RinImportKind kind; size_t alias_offset; size_t alias_len; size_t names_start; size_t names_len; }`（`rin_parse_imports` の 1 件の `import` 宣言。`path_offset`/`path_len` は元 `source` 内のパス開始バイト位置と長さ、`line`/`col` は開き括弧 `(` の 1 始まり行・UTF-8 バイト列。`alias_offset`/`alias_len` は `RIN_IMPORT_TAIL` ではパス末尾セグメント、`RIN_IMPORT_ALIAS` では指定別名トークンのバイト範囲（他形態では `0`）。`names_start`/`names_len` は `RIN_IMPORT_NAMES` のとき `out_names` 配列内の開始添字と件数（他形態では `0`））
 - `RinEvalResult`：`{ bool ok; const RinValue *value; }`（`value` は `Rin` が所有する借用ポインタ。同じ `Rin` に対する次の評価・呼び出し・解放まで有効。**`rin_drop` へ渡してはならない**。有効期間中であれば、そのまま後続の `rin_call` / `rin_bind` 等への入力引数として渡せる）
 
 ### 2.2 `Rin` 操作
@@ -388,15 +447,15 @@ pub fn rin::fmt::format(source: &str) -> Result<String, Error>;
 | `bool rin_set_math_fma(Rin *rin, RinMathFma mode)` | 組み込み数学関数の FMA 設定を変更する（不正値・NULL は `false`、非 NULL なら `RIN_ERR_HOST` を記録） |
 | `RinMathFma rin_math_fma(const Rin *rin)` | 現在の FMA 設定を返す（`NULL` は `RIN_MATH_FMA_STRICT`） |
 | `bool rin_resolve_type(Rin *rin, const char *type_expr, RinType *out)` | 読み込み段階で型式を事前解決して `*out` へ書き込む（`fn` 型を含む場合は `type.boundary`、凍結後は `env.frozen`） |
-| `bool rin_bind(Rin *rin, const char *name, const char *type_expr, const RinValue *val)` | 値を型式 `type_expr` で検証したうえで大域変数として束縛する（所有権は移動しない。凍結後は `RIN_ERR_RUNTIME`・規則 `env.frozen`・位置 `0:0`、`name` が予約語なら `RIN_ERR_RUNTIME`・規則 `src.keywords`・位置 `0:0`、型不一致は `RIN_ERR_RUNTIME`・規則 `type.boundary`・位置 `0:0`、既存の大域束縛・組み込み名・読み込み済みモジュール名との衝突は `RIN_ERR_RUNTIME`・規則 `expr.def`・位置 `0:0` を記録して `false`） |
+| `bool rin_bind(Rin *rin, const char *name, const char *type_expr, const RinValue *val)` | 値を型式 `type_expr` で検証したうえで大域変数として束縛する（所有権は移動しない。凍結後は `RIN_ERR_RUNTIME`・規則 `env.frozen`・位置 `0:0`、`name` が予約語なら `RIN_ERR_RUNTIME`・規則 `src.keywords`・位置 `0:0`、型不一致は `RIN_ERR_RUNTIME`・規則 `type.boundary`・位置 `0:0`、既存の大域束縛・大域 `import` 束縛・組み込み名との衝突は `RIN_ERR_RUNTIME`・規則 `expr.def`・位置 `0:0` を記録して `false`（読み込んだだけで `import` していないモジュール名とは衝突しない）） |
 | `bool rin_bind_resolved(Rin *rin, const char *name, RinType ty, const RinValue *val)` | 事前解決済み `RinType` を使って値を大域変数として束縛する（予約語は `RIN_ERR_RUNTIME`・規則 `src.keywords`・位置 `0:0`） |
 | `RinEvalResult rin_build(Rin *rin, const char *source)` | 読み込み段階でソースを評価し大域定義を構築する（凍結後は `RIN_ERR_RUNTIME`・規則 `env.frozen`・位置 `0:0` を記録して失敗。評価が途中で失敗した場合は追加した大域束縛・`import` を取り消す） |
 | `RinEvalResult rin_eval(Rin *rin, const char *source)` | 凍結後の環境でソースを評価し結果を借用ポインタで返す（`[env.frozen]`・`[env.modules]` を適用。凍結前は `RIN_ERR_RUNTIME`・規則 `env.phase`・位置 `0:0` を記録して失敗） |
 | `RinEvalResult rin_eval_with(Rin *rin, const char *source, const RinBinding *bindings, size_t binding_count)` | 凍結後の環境で、この 1 回の評価にだけ有効な初期束縛 `bindings` を与えてソースを評価する（評価するソースの最外側のレキシカル束縛として導入され、そのソースおよびその中で生成されたクロージャからのみ参照でき、凍結済み関数からは参照されない。前提：`bindings` は `binding_count` 個の有効な `RinBinding` を指し、各要素の `name` は NUL 終端 UTF-8、`value` は同じ `Rin` で生成した有効な `RinValue *` で呼び出し中のみ有効であればよい。所有権は移動しない。同じ名前が重複した場合は後ろの束縛が有効になる。`binding_count == 0` なら `bindings == NULL` 可。`binding_count > 0` で `bindings == NULL`、要素の `name` / `value` が `NULL`、または `name` が不正 UTF-8 のときは `RIN_ERR_HOST`・規則 `host.argument`。`bindings` に予約語が含まれる場合は評価前に `RIN_ERR_RUNTIME`・規則 `src.keywords`・位置 `0:0`。凍結前は `RIN_ERR_RUNTIME`・規則 `env.phase`・位置 `0:0` を記録して失敗） |
 | `RinEvalResult rin_eval_with_resolved(Rin *rin, const char *source, const RinResolvedBinding *bindings, size_t binding_count)` | 事前解決済み `RinType` を使って `rin_eval_with` と同様に評価する（型式文字列の再パースを省略。予約語は評価前に `RIN_ERR_RUNTIME`・規則 `src.keywords`・位置 `0:0`） |
 | `RinEvalResult rin_load(Rin *rin, const char *mod_name, const char *source)` | ホスト提供のソースを完全パス `mod_name` のモジュールとして読み込む（凍結後は `RIN_ERR_RUNTIME`・規則 `env.frozen`・位置 `0:0`、パス規則違反・`rin:` 接頭辞予約・読み込み済みパス重複は `RIN_ERR_RUNTIME`・規則 `expr.module`・位置 `0:0` を記録して失敗。失敗した読み込みは登録されず再試行可能） |
-| `RinEvalResult rin_load_modules(Rin *rin, const RinModuleSource *modules, size_t module_count)` | 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（本体実行前検査・途中失敗時全取り消し。凍結後は `env.frozen`） |
-| `int rin_parse_imports(Rin *rin, const char *source, RinImportSpec *out_imports, size_t import_cap, size_t *out_import_count, RinImportNameSlice *out_names, size_t name_cap, size_t *out_name_count)` | ソース先頭の `import` 宣言列をゼロヒープで抽出する。成功時は `0`、容量不足時は切り詰めず必要件数を `*out_import_count` / `*out_name_count` へ書いて `1`、エラー時は `-1`（`rin != NULL` なら `rin_last_error(rin)` へ記録）を返す。`rin` は `NULL` 可 |
+| `RinEvalResult rin_load_modules(Rin *rin, const RinModuleSource *modules, size_t module_count)` | 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（登録済みモジュールは依存を満たすものとして参照し再実行しない。本体実行前検査のエラーはすべて `expr.module`、途中失敗時は全取り消しで再試行可能。凍結後は `env.frozen`） |
+| `int rin_parse_imports(Rin *rin, const char *source, RinImportSpec *out_imports, size_t import_cap, size_t *out_import_count, RinImportNameSlice *out_names, size_t name_cap, size_t *out_name_count)` | ソース先頭の `import` 宣言列をゼロヒープで抽出する。`rin != NULL` の場合は冒頭で前回のエラーをクリアする（`rin == NULL` 可）。成功時は `out_imports` / `out_names` へ書き込み `*out_import_count` / `*out_name_count` に件数を書いて `0`、容量不足時は出力配列へ書き込まず必要件数を `*out_import_count` / `*out_name_count` へ書いて `1`、エラー時は `*out_import_count` / `*out_name_count` を書き換えず `-1`（`rin != NULL` なら `rin_last_error(rin)` へ記録）を返す。`out_import_count` / `out_name_count` は必須（`NULL` はエラー）、`import_cap == 0` なら `out_imports == NULL` 可、`name_cap == 0` なら `out_names == NULL` 可。`source` が `NULL` または不正 UTF-8 の場合は `RIN_ERR_HOST`・規則 `host.argument` で `-1` を返す |
 | `RinEvalResult rin_call(Rin *rin, const char *fn_name, const RinValue *const *args, size_t argc)` | 定義済み関数を文字列再パースなしで直接呼び出す（凍結前・凍結後のどちらでも呼び出せる） |
 | `RinEvalResult rin_call_in(Rin *rin, const char *mod_name, const char *fn_name, const RinValue *const *args, size_t argc)` | 読み込んだモジュール内の公開関数を直接呼び出す（凍結前・凍結後のどちらでも呼び出せる） |
 | `bool rin_fn_arity(const Rin *rin, const char *fn_name, size_t *out_arity)` | 大域関数 `defn` の仮引数個数を `*out_arity` へ書き込む |
@@ -433,7 +492,7 @@ typedef struct RinError {
 - `module` は発生モジュール（モジュール外なら NULL）、`backtrace` は整形済み履歴（なければ NULL）、`rule` は根拠となる規則名（角括弧なし、非 NULL）とする。
 - `kind` の先頭 6 種は Rust の `ErrorKind` に対応する。`RIN_ERR_HOST` は FFI の引数エラーである。今後の種別は末尾に追加する。
 - `line` / `col` は 1 始まりで、ソース位置がなければ 0 とする。
-- 状態変更・評価操作は `rin_build` / `rin_eval` / `rin_eval_with` / `rin_eval_with_resolved` / `rin_load` / `rin_call` / `rin_call_in` / `rin_resolve_type` / `rin_bind` / `rin_bind_resolved` / `rin_freeze` / `rin_set_math_fma` の 12 関数であり、冒頭で前回のエラーをクリアし、失敗時に新しいエラーを記録する。また、値構築関数（`rin_int` / `rin_text` / `rin_cons` / `rin_struct` 等）・`rin_struct_set` の失敗（OOM・NULL 引数・不正 UTF-8 等）、および所有ハンドルを返す読み取り 5 関数（`rin_car` / `rin_cdr` / `rin_field` / `rin_unwrap` / `rin_tuple_get`）のハンドル確保失敗時にも `NULL` / `false` を返して `rin_last_error` を更新する。返却ポインタと文字列は、同じ `Rin` への次のこれら操作、または `rin_free` まで有効である。`rin_last_error` の再取得では無効化しない。同じ `Rin` の操作・解放と並行して参照してはならない。
+- 状態変更・評価操作は `rin_build` / `rin_eval` / `rin_eval_with` / `rin_eval_with_resolved` / `rin_load` / `rin_load_modules` / `rin_parse_imports`（`rin != NULL` のとき）/ `rin_call` / `rin_call_in` / `rin_resolve_type` / `rin_bind` / `rin_bind_resolved` / `rin_freeze` / `rin_set_math_fma` の 14 関数であり、冒頭で前回のエラーをクリアし、失敗時に新しいエラーを記録する。また、値構築関数（`rin_int` / `rin_text` / `rin_cons` / `rin_struct` 等）・`rin_struct_set` の失敗（OOM・NULL 引数・不正 UTF-8 等）、および所有ハンドルを返す読み取り 5 関数（`rin_car` / `rin_cdr` / `rin_field` / `rin_unwrap` / `rin_tuple_get`）のハンドル確保失敗時にも `NULL` / `false` を返して `rin_last_error` を更新する。返却ポインタと文字列は、同じ `Rin` への次のこれら操作、または `rin_free` まで有効である。`rin_last_error` の再取得では無効化しない。同じ `Rin` の操作・解放と並行して参照してはならない。
 - 有効な `Rin` への状態変更・評価操作が失敗すると必ずエラーを記録し、成功すると `rin_last_error` は NULL を返す。`rin_bind` の内部処理の失敗も記録する。
 - NULL 引数・不正 UTF-8 は `RIN_ERR_HOST` とし、`module` / `backtrace` は NULL、`line` / `col` は 0、`rule` は `host.argument` とする。`message` は引数エラーの文言、`text` はその末尾に ` [host.argument]` を付けた文字列とする。`Rin` 自体が NULL の場合は記録先がないため記録せず、操作は失敗する。`rin_last_error(NULL)` は NULL を返す。
 - `RinEvalResult.value` は評価・関数呼び出し成功時には `Rin` が所有する借用ポインタ（`const RinValue *`）であり、同じ `Rin` への次の評価・呼び出し・解放まで有効である（**ホスト側で `rin_drop` に渡してはならない**。有効期間中であれば、そのまま後続の `rin_call` / `rin_bind` 等の入力値として渡せる）。`rin_load` 成功時は `{ true, NULL }`、失敗時は `{ false, NULL }` となる。
@@ -519,7 +578,7 @@ if (!result.ok) {
 | 使う場所 | Suz コンパイラ本体（Rust 製）や CLI ツール | Suz が出力した C23 プログラム（ゲーム本体・ランタイム） |
 | 主な用途 | comptime 計算（定数・テーブル生成）、整形・テストツール連携 | ゲームの Mod・組み込みスクリプトのサンドボックス実行 |
 | 典型フロー | `Builder::new` → `bind` / `load_module` / `eval` → `freeze()` → `Machine::eval` / `eval_with` / `call`（単発は `rin::eval_with`） | `rin_new`（Suz の `arena` 等を `RinAllocator` で渡す）→ `rin_bind` / `rin_load` / `rin_build` → `rin_freeze` → `rin_eval` / `rin_eval_with` / `rin_call` / `rin_call_in` → `rin_free` |
-| 段階分離の守り方 | Rust の型と所有権ムーブ（`Builder` → `Machine`）でコンパイル時に強制 | `Rin *` 1 本のまま `rin_freeze` で不可逆遷移（凍結前 `rin_eval` は `env.phase`、凍結後 `rin_build`/`rin_bind`/`rin_load` は `env.frozen`） |
+| 段階分離の守り方 | Rust の型と所有権ムーブ（`Builder` → `Machine`）でコンパイル時に強制 | `Rin *` 1 本のまま `rin_freeze` で不可逆遷移（凍結前 `rin_eval` は `env.phase`、凍結後 `rin_build`/`rin_bind`/`rin_load`/`rin_load_modules` は `env.frozen`） |
 | エラー・検証 | `Result<Value, Error>` と `Error::render_with` でコンパイラ診断へ統合 | `rin_last_error`（`RinError`）で取得、`rin_check`（`RinSchema`）で返却値を検証 |
 
 ### 3.2 環境・評価・呼び出しの対応
@@ -536,6 +595,8 @@ if (!result.ok) {
 | 型の事前解決 | `rin_resolve_type(rin, type_expr, out)` | `builder.resolve_type` | C は凍結後 `[env.frozen]` |
 | 大域束縛 | `rin_bind(rin, name, type_expr, val)` / `rin_bind_resolved(rin, name, ty, val)` | `builder.bind_val` / `builder.bind` | C は凍結後 `[env.frozen]`、Rust は `TypeArg` で統一 |
 | モジュール読込 | `rin_load(rin, mod_name, src)` | `builder.load_module_ref` / `builder.load_module` | C は凍結後 `[env.frozen]` |
+| モジュール一括読込 | `rin_load_modules(rin, mods, n)` | `builder.load_modules_ref` / `builder.load_modules` | 依存順一括読込。C は凍結後 `[env.frozen]` |
+| 先頭 `import` 抽出 | `rin_parse_imports(rin, src, ...)` | `parse_imports_iter` / `parse_imports` | ゼロヒープ抽出。C は `rin == NULL` 可 |
 | 読み込み段階の評価 | `rin_build(rin, src)` | `builder.eval_ref` / `builder.eval` | C は凍結後 `[env.frozen]` |
 | 実行段階の評価 | `rin_eval(rin, src)` | `machine.eval_ref` / `machine.eval` | C は凍結前 `[env.phase]` |
 | 一時束縛付き評価 | `rin_eval_with(rin, src, binds, n)` / `rin_eval_with_resolved(rin, src, binds, n)` | `machine.eval_with_vals` / `machine.eval_with` | C は凍結前 `[env.phase]`、Rust は `TypeArg` で統一 |

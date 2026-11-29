@@ -46,10 +46,11 @@ fn path_validation_and_rin_prefix_reservation() {
         Some(849)
     );
 
-    // `:` の前後の空白は構文エラー
+    // `:`・`/` の前後の空白や不正なパス・別名は構文エラー
     for bad_src in [
         "(import std :gui/window)",
         "(import std: gui/window)",
+        "(import a / b)",
         "(import a:b:c)",
         "(import a/b ())",
         "(import a/b as BadAlias)",
@@ -61,6 +62,36 @@ fn path_validation_and_rin_prefix_reservation() {
         assert_eq!(err.kind(), ErrorKind::Parse, "src: {bad_src}");
         assert_eq!(err.rule(), "expr.module", "src: {bad_src}");
     }
+
+    // 指摘 1: `(import ./a)` / `(import .a)` も `import` 構文エラーとしてパスの位置で報告される
+    for (src, col) in [
+        ("(import ./a)", 9),
+        ("(import .a)", 9),
+        ("(def w0 1) (import ./a)", 20),
+    ] {
+        let err = b
+            .eval_ref(src)
+            .expect_err(&format!("expected parse error for: {src}"));
+        assert_eq!(err.kind(), ErrorKind::Parse, "src: {src}");
+        assert_eq!(err.at(), Span { line: 1, col }, "src: {src}");
+    }
+    let parse_err = parse_imports_iter("(import ./a)")
+        .next()
+        .unwrap()
+        .expect_err("expected parse_imports_iter error for ./a");
+    assert_eq!(parse_err.kind, ErrorKind::Parse);
+    assert_eq!(parse_err.at, Span { line: 1, col: 9 });
+
+    // 指摘 6: `rin:core` の `and`/`or` 例外は置かず [src.keywords] で拒否
+    let err = b.eval_ref("(import rin:core (and))").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Parse);
+    assert_eq!(err.rule(), "src.keywords");
+    let parse_err = parse_imports_iter("(import rin:core (and))")
+        .next()
+        .unwrap()
+        .expect_err("expected keyword error for rin:core (and)");
+    assert_eq!(parse_err.kind, ErrorKind::Parse);
+    assert_eq!(parse_err.rule(), "src.keywords");
 }
 
 #[test]
@@ -186,6 +217,54 @@ fn collision_rules_and_leading_only_import() {
     // 未知の rin: モジュールは [expr.module]
     let err = b.eval_ref("(import rin:io)").unwrap_err();
     assert_eq!(err.rule(), "expr.module");
+
+    // 指摘 2: 既存定義との衝突診断に取り込み先モジュールパスが出る
+    b.eval_ref("(def v 1) (def zz 1)").unwrap();
+    let err = b.eval_ref("(import a/m as *)").unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert!(
+        err.message().contains("from 'a/m'") && err.message().contains("1:1"),
+        "unexpected message: {}",
+        err.message()
+    );
+    let err = b.eval_ref("(import a/m (v))").unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert!(
+        err.message().contains("from 'a/m'") && err.message().contains("1:1"),
+        "unexpected message: {}",
+        err.message()
+    );
+    let err = b.eval_ref("(import a/m as zz)").unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert!(
+        err.message().contains("for 'a/m'") && err.message().contains("1:1"),
+        "unexpected message: {}",
+        err.message()
+    );
+
+    // 指摘 2: 逆向き（import 済みの名前への bind_val）でも取り込み先と import 位置が出る
+    let mut alloc2 = HeapAllocator;
+    let mut b2 = Builder::new(Limits::default(), &mut alloc2);
+    b2.load_module_ref("a/util", "(def f 1)").unwrap();
+    b2.eval_ref("(import a/util as u)\n(import a/util (f))")
+        .unwrap();
+    let v1 = b2.val_int(10);
+    let err = b2.bind_val("u", "i64", v1).unwrap_err();
+    assert_eq!(err.rule(), "expr.def");
+    assert_eq!(err.at(), Span::default());
+    assert!(
+        err.message().contains("'a/util'") && err.message().contains("1:19"),
+        "unexpected bind alias collision message: {}",
+        err.message()
+    );
+    let err = b2.bind_val("f", "i64", v1).unwrap_err();
+    assert_eq!(err.rule(), "expr.def");
+    assert_eq!(err.at(), Span::default());
+    assert!(
+        err.message().contains("'a/util'") && err.message().contains("2:17"),
+        "unexpected bind symbol collision message: {}",
+        err.message()
+    );
 }
 
 #[test]
@@ -234,6 +313,113 @@ fn load_modules_deterministic_order_cycles_and_atomic_rollback() {
     .unwrap();
     b.eval_ref("(import z/bad as z)").unwrap();
     assert_eq!(b.eval_ref("z.v").unwrap().as_int(), Some(6));
+
+    // 指摘 3: 入力内の重複・登録済みモジュールとの衝突は位置 0:0 の [expr.module]
+    let err = b
+        .load_modules_ref(&[("dup/m", "(def a 1)"), ("dup/m", "(def a 2)")])
+        .unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert_eq!(err.at(), Span::default());
+
+    let err = b.load_modules_ref(&[("a/base", "(def x 9)")]).unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert_eq!(err.at(), Span::default());
+
+    // 指摘 3: 依存の欠落はインポート元モジュールと import の位置を報告する
+    let err = b
+        .load_modules_ref(&[
+            ("a/boom", "(def x (/ 1 0))"),
+            ("b/need", "\n(import missing/dep)\n(def y 1)"),
+        ])
+        .unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    assert_eq!(err.module(), Some("b/need"));
+    assert_eq!(err.at(), Span { line: 2, col: 9 });
+    assert!(
+        err.message().contains("missing/dep"),
+        "unexpected missing dep message: {}",
+        err.message()
+    );
+
+    // 指摘 3: 完全パスの ASCII 辞書順（同順位なら入力順によらず "a/first" が "z/second" より先に実行される）
+    let err = b
+        .load_modules_ref(&[
+            ("z/second", "(def x (/ 1 0))"),
+            ("a/first", "(def y (/ 1 0))"),
+        ])
+        .unwrap_err();
+    assert_eq!(err.rule(), "op.arith");
+    assert_eq!(err.module(), Some("a/first"));
+
+    // 指摘 3: 本体実行前検査（非修飾衝突・自定義衝突・未公開列挙・未知 rin:）は
+    // 別モジュールの `(def boom (/ 1 0))` より先に報告される
+    type ModuleEntry = (&'static str, &'static str);
+    let preflight_cases: &[(&str, &[ModuleEntry], &str)] = &[
+        (
+            "unqualified import collision",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("m/one", "(def v 1)"),
+                ("m/two", "(def v 2)"),
+                ("z/use", "(import m/one (v)) (import m/two (v)) (def r v)"),
+            ],
+            "expr.module",
+        ),
+        (
+            "own def collision",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("m/one", "(def v 1)"),
+                ("z/use", "(import m/one (v)) (def v 2)"),
+            ],
+            "expr.def",
+        ),
+        (
+            "own defn collision",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("m/one", "(def v 1)"),
+                ("z/use", "(import m/one (v)) (defn v () -> i64 2)"),
+            ],
+            "expr.defn",
+        ),
+        (
+            "own defschema collision",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("m/one", "(defschema T (struct T (x i64)))"),
+                (
+                    "z/use",
+                    "(import m/one (T)) (defschema T (struct T (y i64)))",
+                ),
+            ],
+            "type.defschema",
+        ),
+        (
+            "unexported enumerated symbol",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("m/one", "(def pub_v 1) (def sec_v 2) (export pub_v)"),
+                ("z/use", "(import m/one (sec_v)) (def r sec_v)"),
+            ],
+            "expr.module",
+        ),
+        (
+            "unknown rin builtin module",
+            &[
+                ("a/boom", "(def boom (/ 1 0))"),
+                ("z/use", "(import rin:io) (def r 1)"),
+            ],
+            "expr.module",
+        ),
+    ];
+    for (label, mods, expected_rule) in preflight_cases {
+        let err = b
+            .load_modules_ref(mods)
+            .expect_err(&format!("expected preflight error for {label}"));
+        assert_eq!(err.rule(), *expected_rule, "case: {label}, err: {err}");
+        assert_eq!(err.module(), Some("z/use"), "case: {label}, err: {err}");
+    }
 }
 
 #[test]
@@ -243,7 +429,6 @@ fn parse_imports_zero_heap_and_c_ffi() {
         (import a/util)
         (import b/util as b)
         (import game/core (HitCtx clamp))
-        (import rin:core (and or))
         (import rin:io as *)
         (def x 1)
         (import ignored/after)
@@ -262,11 +447,8 @@ fn parse_imports_zero_heap_and_c_ffi() {
             }
         }
     }
-    assert_eq!(
-        paths,
-        vec!["a/util", "b/util", "game/core", "rin:core", "rin:io"]
-    );
-    assert_eq!(enum_names, vec!["HitCtx", "clamp", "and", "or"]);
+    assert_eq!(paths, vec!["a/util", "b/util", "game/core", "rin:io"]);
+    assert_eq!(enum_names, vec!["HitCtx", "clamp"]);
 
     // C FFI: rin_parse_imports の容量不足（戻り値 1・切り詰めなし）→ リトライ成功（戻り値 0）
     let default_alloc = RinAllocator {
@@ -291,8 +473,8 @@ fn parse_imports_zero_heap_and_c_ffi() {
             &mut name_count,
         );
         assert_eq!(rc, 1);
-        assert_eq!(imp_count, 5);
-        assert_eq!(name_count, 4);
+        assert_eq!(imp_count, 4);
+        assert_eq!(name_count, 2);
 
         let mut imps = vec![
             RinImportSpec {
@@ -342,7 +524,7 @@ fn parse_imports_zero_heap_and_c_ffi() {
         assert_eq!(imps[2].names_len, 2);
         let n0 = names[imps[2].names_start];
         assert_eq!(&src[n0.offset..n0.offset + n0.len], "HitCtx");
-        assert_eq!(imps[4].kind, RinImportKind::Glob);
+        assert_eq!(imps[3].kind, RinImportKind::Glob);
 
         // C FFI: rin_load_modules + rin_freeze
         let mods = [

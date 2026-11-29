@@ -536,3 +536,215 @@ wrap.x
 | 上限 | 結果 | 値 |
 |---|---|---|
 | 既定 | 型エラー | `—` |
+
+### expr-027 大域で import した名前は凍結後も使える
+
+主根拠：`[env.modules]`
+
+**モジュール `game/math`：**
+
+```rin
+(defn double ((x i64)) -> i64 (* x 2))
+```
+
+**読み込み：**
+
+```rin
+(import game/math as m)
+(import game/math (double))
+```
+
+初期束縛：`n i64 = 5`
+
+**入力：**
+
+```rin
+(+ (m.double n) (double 3))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `16` |
+
+### expr-028 読み込んだだけで import していないモジュールは凍結後に参照できない
+
+主根拠：`[env.modules]`
+
+期待規則：`[expr.name]`
+
+**モジュール `game/math`：**
+
+```rin
+(def base 10)
+```
+
+初期束縛：`n i64 = 1`
+
+**入力：**
+
+```rin
+(+ math.base n)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 型エラー | `—` |
+
+### expr-029 未知の rin: 組み込みモジュールの import は実行時エラー
+
+主根拠：`[expr.module]`
+
+期待規則：`[expr.module]`
+
+**入力：**
+
+```rin
+(import rin:io)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 実行時エラー | `—` |
+
+### expr-030 大文字を含むモジュールパスは構文エラー
+
+主根拠：`[expr.module]`
+
+期待規則：`[expr.module]`
+
+**入力：**
+
+```rin
+(import Bad/Path)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 構文エラー | `—` |
+
+### expr-031 コロンの前後に空白があるモジュールパスは構文エラー
+
+主根拠：`[expr.module]`
+
+期待規則：`[expr.module]`
+
+**入力：**
+
+```rin
+(import std: io)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 構文エラー | `—` |
+
+### expr-032 非修飾 import 後の同名 defn は expr.defn エラー
+
+主根拠：`[expr.defn]`
+
+期待規則：`[expr.defn]`
+
+**モジュール `a/m`：**
+
+```rin
+(def v 1)
+```
+
+**入力：**
+
+```rin
+(import a/m (v))
+(defn v () -> i64 2)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 実行時エラー | `—` |
+
+### expr-033 非修飾 import 後の同名 defschema は type.defschema エラー
+
+主根拠：`[type.defschema]`
+
+期待規則：`[type.defschema]`
+
+**モジュール `a/m`：**
+
+```rin
+(defschema T (struct T (x i64)))
+```
+
+**入力：**
+
+```rin
+(import a/m (T))
+(defschema T (struct T (y i64)))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 型エラー | `—` |
+
+### expr-034 公開していない名前の列挙 import は型エラー
+
+主根拠：`[expr.module]`
+
+期待規則：`[expr.module]`
+
+**モジュール `a/m`：**
+
+```rin
+(def pub_v 1)
+(def hidden_v 2)
+(export pub_v)
+```
+
+**入力：**
+
+```rin
+(import a/m (hidden_v))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 型エラー | `—` |
+
+### expr-035 非修飾 import したシンボルの明示 export はエラー
+
+主根拠：`[expr.module]`
+
+期待規則：`[expr.module]`
+
+**モジュール `a/base`：**
+
+```rin
+(def x 1)
+```
+
+**入力モジュール `a/reexp`：**
+
+```rin
+(import a/base (x))
+(export x)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 型エラー | `—` |

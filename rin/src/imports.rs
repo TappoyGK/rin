@@ -431,9 +431,7 @@ impl<'a> ImportsIter<'a> {
                                     "unexpected ''' after identifier",
                                 ));
                             }
-                            if is_keyword(name)
-                                && !(path == "rin:core" && matches!(name, "and" | "or"))
-                            {
+                            if is_keyword(name) {
                                 return Err(ImportParseError::fmt(
                                     "src.keywords",
                                     ErrorKind::Parse,

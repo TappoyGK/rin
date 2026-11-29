@@ -403,17 +403,27 @@ impl Parser<'_, '_, '_> {
         }
 
         // 先頭が '.' や '[' に続かない識別子の場合は特殊形式を確認する。
+        // ただし `import` に空白を挟んで '.' が続く場合（`(import ./a)` 等）は `import` 形式として読む。
         let special = if let WorkTokenKind::Ident(head) = self.peek().kind {
             let next_tok = self.peek_next()?;
-            let is_plain_head = !matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
+            let is_plain_head = (head.as_str() == "import"
                 && !matches!(
                     next_tok,
                     Some(WorkToken {
-                        kind: WorkTokenKind::LBracket,
+                        kind: WorkTokenKind::Dot,
                         attached: true,
                         ..
                     })
-                );
+                ))
+                || (!matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
+                    && !matches!(
+                        next_tok,
+                        Some(WorkToken {
+                            kind: WorkTokenKind::LBracket,
+                            attached: true,
+                            ..
+                        })
+                    ));
             if is_plain_head { Some(head) } else { None }
         } else {
             None
@@ -961,9 +971,7 @@ impl Parser<'_, '_, '_> {
                         ));
                     }
                     let (name, nspan) = self.expect_ident("imported symbol name")?;
-                    if crate::lexer::is_keyword(name.as_str())
-                        && !(path.as_str() == "rin:core" && matches!(name.as_str(), "and" | "or"))
-                    {
+                    if crate::lexer::is_keyword(name.as_str()) {
                         return Err(self.parse_err_fmt(
                             "src.keywords",
                             nspan,

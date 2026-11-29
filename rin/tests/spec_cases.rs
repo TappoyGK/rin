@@ -21,6 +21,7 @@ struct SpecCase {
     setup: Option<String>,
     failing_setup: Option<String>,
     initial_bindings: Vec<(String, String, String)>,
+    input_module: Option<String>,
     source: String,
     limit_spec: String,
     expected_kind: String,
@@ -233,6 +234,7 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum PendingBlock {
         Input,
+        InputModule(String),
         Setup,
         FailingSetup,
         Module(String),
@@ -247,6 +249,7 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
     let mut setup = None;
     let mut failing_setup = None;
     let mut initial_bindings = Vec::new();
+    let mut input_module = None;
     let mut source = None;
     let mut table_row = None;
     let mut pending: Option<PendingBlock> = None;
@@ -315,6 +318,14 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
                     "{file_label} ({id}): empty module name in heading"
                 );
                 pending = Some(PendingBlock::Module(mod_name.to_string()));
+            } else if let Some(rest) = trimmed.strip_prefix("**入力モジュール `")
+                && let Some(mod_name) = rest.strip_suffix("`：**")
+            {
+                assert!(
+                    !mod_name.is_empty(),
+                    "{file_label} ({id}): empty input module name in heading"
+                );
+                pending = Some(PendingBlock::InputModule(mod_name.to_string()));
             } else if trimmed == "**期待表示：**" {
                 pending = Some(PendingBlock::ExpectedRender);
             } else if trimmed == "**期待結果：**" {
@@ -364,6 +375,14 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
                         source.is_none(),
                         "{file_label} ({id}): duplicate **入力：** block"
                     );
+                    source = Some(block);
+                }
+                PendingBlock::InputModule(name) => {
+                    assert!(
+                        source.is_none(),
+                        "{file_label} ({id}): duplicate input block"
+                    );
+                    input_module = Some(name);
                     source = Some(block);
                 }
                 PendingBlock::Setup => {
@@ -424,6 +443,7 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
         setup,
         failing_setup,
         initial_bindings,
+        input_module,
         source: source.unwrap_or_else(|| panic!("{file_label}: missing ```rin source block")),
         limit_spec,
         expected_kind,
@@ -450,7 +470,8 @@ fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
     let needs_builder = !case.modules.is_empty()
         || case.setup.is_some()
         || case.failing_setup.is_some()
-        || !case.initial_bindings.is_empty();
+        || !case.initial_bindings.is_empty()
+        || case.input_module.is_some();
 
     if needs_builder {
         assert!(
@@ -477,7 +498,16 @@ fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
                 case.id
             );
         }
-        if !case.initial_bindings.is_empty() {
+        if let Some(mod_name) = &case.input_module {
+            assert!(
+                case.initial_bindings.is_empty(),
+                "{}: 初期束縛 cannot be combined with **入力モジュール**",
+                case.id
+            );
+            builder
+                .load_module(mod_name, &case.source)
+                .map(|()| Value::Void)
+        } else if !case.initial_bindings.is_empty() {
             let mut machine = builder.freeze().expect("freeze");
             let evaluated: Vec<(String, String, Value)> = case
                 .initial_bindings

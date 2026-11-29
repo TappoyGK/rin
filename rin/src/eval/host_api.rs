@@ -4,6 +4,54 @@ use std::fmt::Write;
 use super::*;
 
 impl EnvState<'_> {
+    pub(super) fn record_bind_conflict(&mut self, name: &str) {
+        if let Some((mod_slot, imp_span)) = self.type_env.lookup_root_import_entry(name) {
+            let mpath = self
+                .type_env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            self.pool.core.err_fmt(
+                "expr.def",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!(
+                    "'{name}' conflicts with module alias for '{mpath}' imported at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            );
+            return;
+        }
+        if let Some((
+            _,
+            crate::typecheck::BindingOrigin::Imported {
+                mod_slot,
+                span: imp_span,
+            },
+        )) = self.type_env.lookup_root_val_entry(name)
+        {
+            let mpath = self
+                .type_env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            self.pool.core.err_fmt(
+                "expr.def",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!(
+                    "'{name}' conflicts with symbol imported from '{mpath}' at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            );
+            return;
+        }
+        self.pool.core.err_fmt(
+            "expr.def",
+            ErrorKind::Runtime,
+            Span::default(),
+            format_args!("'{name}' is already defined"),
+        );
+    }
+
     pub(super) fn value_ref(&self, v: Val) -> ValueRef<'_> {
         ValueRef::new(v.0, &self.pool)
     }
@@ -120,12 +168,7 @@ impl EnvState<'_> {
             return Err(self.pool.core.error.as_ref());
         }
         if self.globals.get(id).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("'{name}' is already defined"),
-            );
+            self.record_bind_conflict(name);
             return Err(self.pool.core.error.as_ref());
         }
         let mark = self.pool.work.mark(&self.pool.core);
@@ -203,12 +246,7 @@ impl EnvState<'_> {
             return Err(self.pool.core.error.as_ref());
         }
         if self.globals.get(id).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("'{name}' is already defined"),
-            );
+            self.record_bind_conflict(name);
             return Err(self.pool.core.error.as_ref());
         }
         let mark = self.pool.work.mark(&self.pool.core);

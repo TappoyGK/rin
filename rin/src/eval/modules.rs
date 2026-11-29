@@ -509,97 +509,176 @@ impl EnvState<'_> {
             }
         }
 
-        // 3. 決定的なトポロジカルソート（依存解決済み候補から完全パス ASCII 辞書順で最小を選択）+ 循環検出
+        // 3. 決定的なトポロジカルソート（Kahn + 辞書順最小ヒープ、O((N + E) log N)）+ 循環検出
+        let mut rank_of: RawVec<usize> = RawVec::new();
+        let mut indegree: RawVec<usize> = RawVec::new();
+        let mut dependents: RawVec<RawVec<usize>> = RawVec::new();
         let mut done: RawVec<bool> = RawVec::new();
         let mut order: RawVec<usize> = RawVec::new();
-        if done
+        let mut heap: RawVec<usize> = RawVec::new();
+        if rank_of
             .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
             .is_none()
+            || indegree
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+                .is_none()
+            || dependents
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+                .is_none()
+            || done
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+                .is_none()
             || order
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+                .is_none()
+            || heap
                 .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
                 .is_none()
         {
             return Err(self.pool.core.err_oom(Span::default()));
         }
         for _ in 0..n {
+            let _ = rank_of.push_work(&mut self.pool.work, &mut self.pool.core, 0);
+            let _ = indegree.push_work(&mut self.pool.work, &mut self.pool.core, 0);
+            let _ = dependents.push_work(&mut self.pool.work, &mut self.pool.core, RawVec::new());
             let _ = done.push_work(&mut self.pool.work, &mut self.pool.core, false);
         }
-        for _ in 0..n {
-            let mut picked = None;
-            for &idx in sorted_indices.as_slice() {
-                if done.as_slice()[idx] {
-                    continue;
+        for (rank, &idx) in sorted_indices.as_slice().iter().enumerate() {
+            rank_of.as_mut_slice()[idx] = rank;
+        }
+        for (idx, info) in infos.as_slice().iter().enumerate() {
+            for &(imp, _) in info.imports.as_slice() {
+                let dep = imp.path.as_str();
+                let dh = fnv1a_bytes(dep.as_bytes());
+                if let Some(dep_idx) = name_to_idx.get_by(dh, |k| k.as_str() == dep) {
+                    indegree.as_mut_slice()[idx] += 1;
+                    if dependents.as_mut_slice()[dep_idx]
+                        .push_work(&mut self.pool.work, &mut self.pool.core, idx)
+                        .is_none()
+                    {
+                        return Err(self.pool.core.err_oom(Span::default()));
+                    }
                 }
-                let ready = infos.as_slice()[idx]
-                    .imports
-                    .as_slice()
-                    .iter()
-                    .all(|&(imp, _)| {
-                        let dep = imp.path.as_str();
-                        let dh = fnv1a_bytes(dep.as_bytes());
-                        match name_to_idx.get_by(dh, |k| k.as_str() == dep) {
-                            Some(dep_idx) => done.as_slice()[dep_idx],
-                            None => true,
-                        }
-                    });
-                if ready {
-                    picked = Some(idx);
+            }
+        }
+        let heap_push = |heap: &mut RawVec<usize>,
+                         work: &mut WorkArena,
+                         core: &mut AllocCore<'_>,
+                         val: usize| {
+            let _ = heap.push_work(work, core, val);
+            let slice = heap.as_mut_slice();
+            let mut i = slice.len() - 1;
+            while i > 0 {
+                let p = (i - 1) / 2;
+                if slice[i] < slice[p] {
+                    slice.swap(i, p);
+                    i = p;
+                } else {
                     break;
                 }
             }
-            if let Some(idx) = picked {
-                done.as_mut_slice()[idx] = true;
-                let _ = order.push_work(&mut self.pool.work, &mut self.pool.core, idx);
-            } else {
-                // 循環を辞書順最小の未完了ノードから辿って経路を報告する
-                let mut cur = *sorted_indices
-                    .as_slice()
-                    .iter()
-                    .find(|&&idx| !done.as_slice()[idx])
-                    .unwrap();
-                let mut trail: RawVec<(usize, Span)> = RawVec::new();
-                let cycle_start_pos = loop {
-                    let mut next_edge = None;
-                    for &(imp, _) in infos.as_slice()[cur].imports.as_slice() {
-                        let dep = imp.path.as_str();
-                        let dh = fnv1a_bytes(dep.as_bytes());
-                        if let Some(dep_idx) = name_to_idx.get_by(dh, |k| k.as_str() == dep)
-                            && !done.as_slice()[dep_idx]
-                        {
-                            next_edge = Some((dep_idx, imp.path_span));
-                            break;
-                        }
-                    }
-                    let (next_idx, edge_span) = next_edge.unwrap();
-                    if let Some(pos) = trail.as_slice().iter().position(|&(node, _)| node == cur) {
-                        break pos;
-                    }
-                    if trail
-                        .push_work(&mut self.pool.work, &mut self.pool.core, (cur, edge_span))
-                        .is_none()
-                    {
-                        return Err(self.pool.core.err_oom(edge_span));
-                    }
-                    cur = next_idx;
-                };
-                let (cyc_mod, cyc_span) = trail.as_slice()[cycle_start_pos];
-                let out =
-                    self.pool
-                        .core
-                        .error
-                        .begin_msg("expr.module", ErrorKind::Runtime, cyc_span);
-                let _ = std::fmt::Write::write_str(out, "cyclic module imports: ");
-                for &(node, _) in &trail.as_slice()[cycle_start_pos..] {
-                    let _ =
-                        std::fmt::Write::write_fmt(out, format_args!("{} -> ", modules[node].0));
-                }
-                let _ = std::fmt::Write::write_str(out, modules[cyc_mod].0);
-                self.pool
-                    .core
-                    .error
-                    .resolve_module(Some(modules[cyc_mod].0));
-                return Err(ErrRecorded);
+        };
+        let heap_pop = |heap: &mut RawVec<usize>| -> Option<usize> {
+            let len = heap.len();
+            if len == 0 {
+                return None;
             }
+            let slice = heap.as_mut_slice();
+            let top = slice[0];
+            slice.swap(0, len - 1);
+            heap.pop();
+            let slice = heap.as_mut_slice();
+            let new_len = slice.len();
+            let mut i = 0;
+            loop {
+                let l = 2 * i + 1;
+                let r = l + 1;
+                let mut smallest = i;
+                if l < new_len && slice[l] < slice[smallest] {
+                    smallest = l;
+                }
+                if r < new_len && slice[r] < slice[smallest] {
+                    smallest = r;
+                }
+                if smallest == i {
+                    break;
+                }
+                slice.swap(i, smallest);
+                i = smallest;
+            }
+            Some(top)
+        };
+        for (rank, &idx) in sorted_indices.as_slice().iter().enumerate() {
+            if indegree.as_slice()[idx] == 0 {
+                heap_push(&mut heap, &mut self.pool.work, &mut self.pool.core, rank);
+            }
+        }
+        while let Some(rank) = heap_pop(&mut heap) {
+            let idx = sorted_indices.as_slice()[rank];
+            done.as_mut_slice()[idx] = true;
+            let _ = order.push_work(&mut self.pool.work, &mut self.pool.core, idx);
+            let dep_users = dependents.as_slice()[idx];
+            for &user_idx in dep_users.as_slice() {
+                indegree.as_mut_slice()[user_idx] -= 1;
+                if indegree.as_slice()[user_idx] == 0 {
+                    let user_rank = rank_of.as_slice()[user_idx];
+                    heap_push(
+                        &mut heap,
+                        &mut self.pool.work,
+                        &mut self.pool.core,
+                        user_rank,
+                    );
+                }
+            }
+        }
+        if order.len() < n {
+            // 循環を辞書順最小の未完了ノードから辿って経路を報告する
+            let mut cur = *sorted_indices
+                .as_slice()
+                .iter()
+                .find(|&&idx| !done.as_slice()[idx])
+                .unwrap();
+            let mut trail: RawVec<(usize, Span)> = RawVec::new();
+            let cycle_start_pos = loop {
+                let mut next_edge = None;
+                for &(imp, _) in infos.as_slice()[cur].imports.as_slice() {
+                    let dep = imp.path.as_str();
+                    let dh = fnv1a_bytes(dep.as_bytes());
+                    if let Some(dep_idx) = name_to_idx.get_by(dh, |k| k.as_str() == dep)
+                        && !done.as_slice()[dep_idx]
+                    {
+                        next_edge = Some((dep_idx, imp.path_span));
+                        break;
+                    }
+                }
+                let (next_idx, edge_span) = next_edge.unwrap();
+                if let Some(pos) = trail.as_slice().iter().position(|&(node, _)| node == cur) {
+                    break pos;
+                }
+                if trail
+                    .push_work(&mut self.pool.work, &mut self.pool.core, (cur, edge_span))
+                    .is_none()
+                {
+                    return Err(self.pool.core.err_oom(edge_span));
+                }
+                cur = next_idx;
+            };
+            let (cyc_mod, cyc_span) = trail.as_slice()[cycle_start_pos];
+            let out = self
+                .pool
+                .core
+                .error
+                .begin_msg("expr.module", ErrorKind::Runtime, cyc_span);
+            let _ = std::fmt::Write::write_str(out, "cyclic module imports: ");
+            for &(node, _) in &trail.as_slice()[cycle_start_pos..] {
+                let _ = std::fmt::Write::write_fmt(out, format_args!("{} -> ", modules[node].0));
+            }
+            let _ = std::fmt::Write::write_str(out, modules[cyc_mod].0);
+            self.pool
+                .core
+                .error
+                .resolve_module(Some(modules[cyc_mod].0));
+            return Err(ErrRecorded);
         }
 
         // 4. 本体実行前の衝突・列挙名不足検査（トポロジカル順）

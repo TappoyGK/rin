@@ -263,12 +263,8 @@ impl<'a> EnvState<'a> {
             ));
         }
         if self.globals.get(id).is_some() {
-            return Err(Error::new(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format!("'{name}' is already defined"),
-            ));
+            self.record_bind_conflict(name);
+            return Err(self.pool.core.error.to_owned_error());
         }
         let rval = self
             .pool
