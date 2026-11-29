@@ -122,7 +122,7 @@ impl Scope {
         }
     }
 
-    fn find_local(&self, name: &str) -> Option<u32> {
+    pub(super) fn find_local(&self, name: &str) -> Option<u32> {
         if !self.local_names.is_empty() {
             let hash = fnv1a_bytes(name.as_bytes());
             let idx = self.local_names.get_by(hash, |k| k.as_str() == name)?;

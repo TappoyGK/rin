@@ -577,6 +577,7 @@ pub(crate) enum Op {
     Char(char),
     Str(u32),
     Ident(u32),
+    Builtin(BuiltinId),
     None,
     EmptyList,
 

@@ -229,6 +229,10 @@ impl<'a> EnvState<'a> {
         let mut export_val_names: RawVec<RawStr> = RawVec::new();
         let mut runtime_exports: [(&str, RVal); 6] = [("", RVal::Void); 6];
         for (idx, &ename) in RIN_MATH_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
             let raw = RawStr::from_static(ename);
             let h = fnv1a_bytes(ename.as_bytes());
             let (vb, rval) = match lookup_rin_math_export(ename).expect("rin:math export") {

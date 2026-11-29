@@ -327,9 +327,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.emit(Op::MakeErr, span)?;
             }
             ExprKind::Field { target, field } => {
-                self.compile_expr_shallow(target.as_ref(), false, depth + 1)?;
-                let f_idx = self.add_string(field.as_str(), span)?;
-                self.emit(Op::GetField(f_idx), span)?;
+                if let ExprKind::Ident(alias) = target.kind
+                    && let Some(export) =
+                        self.resolve_rin_math_export(alias.as_str(), field.as_str())
+                {
+                    match export {
+                        crate::permissions::RinMathExport::Fn(bid) => {
+                            self.emit_raw(Op::Builtin(bid), span)?;
+                        }
+                        crate::permissions::RinMathExport::ConstF64(val) => {
+                            let idx = self.add_float(val, span)?;
+                            self.emit_raw(Op::Float(idx), span)?;
+                        }
+                    }
+                } else {
+                    self.compile_expr_shallow(target.as_ref(), false, depth + 1)?;
+                    let f_idx = self.add_string(field.as_str(), span)?;
+                    self.emit(Op::GetField(f_idx), span)?;
+                }
             }
             ExprKind::Index { target, index } => {
                 self.compile_expr_shallow(target.as_ref(), false, depth + 1)?;

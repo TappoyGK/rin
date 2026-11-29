@@ -49,6 +49,7 @@ impl Runner<'_, '_> {
                         let id = self.pool.alloc_ident(s.as_ref(), span)?;
                         self.stack_push(RVal::Obj(id), span)?;
                     }
+                    Op::Builtin(id) => self.stack_push_at(RVal::Builtin(id), chunk, ip - 1)?,
                     Op::None => self.stack_push_at(RVal::None, chunk, ip - 1)?,
                     Op::EmptyList => self.stack_push_at(RVal::EmptyList, chunk, ip - 1)?,
                     Op::GetLocal(slot) => {

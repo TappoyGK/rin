@@ -45,18 +45,70 @@ fn rin_math_four_import_forms_and_reimport_noop() {
         .unwrap();
     assert_eq!(v.as_float(), Some(std::f64::consts::PI));
 
-    // 4. 全公開名（非修飾）
+    // 4. 全公開名（非修飾）: 同一評価・後続評価・凍結後のすべてで使えること
     let mut alloc2 = HeapAllocator;
     let mut b2 = Builder::new(Config::default(), &mut alloc2);
+    b2.eval_ref("(import rin:math as *)").unwrap();
+    assert_eq!(b2.eval_ref("(sin 0.0)").unwrap().as_float(), Some(0.0));
+    assert_eq!(
+        b2.eval_ref("pi").unwrap().as_float(),
+        Some(std::f64::consts::PI)
+    );
     let v = b2
-        .eval_ref(
-            r#"
-            (import rin:math as *)
-            (+ (+ (sin 0.0) (cos 0.0)) (+ (sqrt 4.0) (+ (floor 1.9) (ceil 1.1))))
-            "#,
-        )
+        .eval_ref("(+ (+ (sin 0.0) (cos 0.0)) (+ (sqrt 4.0) (+ (floor 1.9) (ceil 1.1))))")
         .unwrap();
     assert_eq!(v.as_float(), Some(6.0));
+    let mut m2 = b2.into_machine();
+    assert_eq!(
+        m2.eval_ref("(sin 0.5)")
+            .unwrap()
+            .as_float()
+            .map(f64::to_bits),
+        Some(rin::math::sin(0.5, MathFma::Strict).to_bits())
+    );
+    assert_eq!(
+        m2.eval_ref("pi").unwrap().as_float(),
+        Some(std::f64::consts::PI)
+    );
+    assert_eq!(
+        m2.eval_ref("(map sqrt [4.0 9.0])")
+            .unwrap()
+            .as_list()
+            .unwrap()
+            .map(|x| x.as_float().unwrap())
+            .collect::<Vec<_>>(),
+        vec![2.0, 3.0]
+    );
+}
+
+#[test]
+fn rin_math_alias_folding_respects_shadowing_and_deep_nesting() {
+    let mut alloc = HeapAllocator;
+    let mut b = Builder::new(Config::default(), &mut alloc);
+    b.eval_ref("(import rin:math)").unwrap();
+    b.eval_ref("(defschema Box (struct Box (sin i64)))")
+        .unwrap();
+
+    // 局所束縛で math をシャドーイングしたときは構造体フィールド参照が優先される
+    let v = b.eval_ref("(let (math Box { sin: 42 }) math.sin)").unwrap();
+    assert_eq!(v.as_int(), Some(42));
+
+    // 深いネスト（反復コンパイラ経路）でも math.sin / math.pi が正しく畳み込まれる
+    let v = b
+        .eval_ref("(let (a 1) (let (b 2) (let (c 3) (let (d 4) (+ (math.sin 0.0) math.pi)))))")
+        .unwrap();
+    assert_eq!(v.as_float(), Some(std::f64::consts::PI));
+
+    // eval_with_vals の初期束縛で math をシャドーイングしたときも正しく構造体を読む
+    let mut m = b.into_machine();
+    let f_val = m.val_int(77);
+    let box_val = m.val_struct("Box", &[("sin", f_val)]).unwrap();
+    let res = m
+        .eval_with_vals("math.sin", &[("math", "Box", box_val)])
+        .unwrap();
+    assert_eq!(res.as_int(), Some(77));
+    m.release_val(box_val);
+    m.release_val(f_val);
 }
 
 #[test]

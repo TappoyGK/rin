@@ -718,7 +718,7 @@ game.HitResult
 
 ### eval-035 純粋組み込みモジュール rin:math の import と第 1 級関数値
 
-主根拠：`[fn.math]`
+主根拠：`[fn.builtin-modules]`
 
 **入力：**
 

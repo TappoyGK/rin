@@ -447,6 +447,10 @@ fn compile_program_inner<'a, 'p>(
         return Err(pool.core.err_oom(Span::default()));
     }
     let initial_ptr = initial.map(NonNull::from);
+    let import_count = exprs
+        .iter()
+        .take_while(|e| matches!(e.kind, ExprKind::Import(_)))
+        .count();
     let mut compiler = Compiler {
         scopes,
         module,
@@ -457,6 +461,7 @@ fn compile_program_inner<'a, 'p>(
         frozen,
         name_table: None,
         initial: initial_ptr,
+        top_imports: &exprs[..import_count],
     };
     if exprs.is_empty() && body.is_empty() {
         compiler.emit_raw(Op::Void, Span::default())?;
@@ -519,9 +524,73 @@ struct Compiler<'a, 'p> {
     frozen: bool,
     name_table: Option<NonNull<NameTable>>,
     initial: Option<NonNull<InitialBindingState<'a>>>,
+    top_imports: &'a [Expr],
 }
 
 impl<'a, 'p> Compiler<'a, 'p> {
+    fn has_lexical_binding(&self, name: &str) -> bool {
+        for scope in self.scopes.as_slice() {
+            if scope.find_local(name).is_some() {
+                return true;
+            }
+        }
+        if let Some(init_ptr) = self.initial {
+            // SAFETY: `initial` は `compile_program_inner` の間有効。
+            let state = unsafe { init_ptr.as_ref() };
+            if state.lazy_small {
+                for i in 0..state.names.len() {
+                    if state.names.get(i) == name {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn resolve_rin_math_export(
+        &self,
+        alias: &str,
+        field: &str,
+    ) -> Option<crate::permissions::RinMathExport> {
+        if self.has_lexical_binding(alias) {
+            return None;
+        }
+        let mut is_rin_math = false;
+        for imp_expr in self.top_imports {
+            if let ExprKind::Import(imp) = imp_expr.kind {
+                let imp = imp.as_ref();
+                if imp.path.as_str() == "rin:math" {
+                    match imp.kind {
+                        crate::ast::ImportKind::Tail { alias: a } if a.as_str() == alias => {
+                            is_rin_math = true;
+                            break;
+                        }
+                        crate::ast::ImportKind::Alias { alias: a, .. } if a.as_str() == alias => {
+                            is_rin_math = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !is_rin_math
+            && self.module.is_none()
+            && let Some(sym_id) = self.syms.get(alias)
+            && let Some(crate::pool::RVal::Obj(oid)) = self.globals.get(sym_id)
+            && let crate::pool::Obj::Module { name, .. } = self.pool.get(oid)
+            && name.as_str() == "rin:math"
+        {
+            is_rin_math = true;
+        }
+        if is_rin_math {
+            crate::permissions::lookup_rin_math_export(field)
+        } else {
+            None
+        }
+    }
+
     #[cold]
     fn fail_parse(&mut self, rule: &'static str, span: Span, msg: &str) -> Failed {
         self.pool.core.err_str(rule, ErrorKind::Parse, span, msg)
