@@ -141,6 +141,55 @@ fn path_validation_and_rin_prefix_reservation() {
         assert_eq!(name_count, 99, "src: {src}");
     }
 
+    // 段階 5 指摘 1: FF (U+000C) を空白として読み飛ばす（取りこぼさない）
+    let ff_src = "\x0c(import a/util)\x0c(import\x0cb/util)";
+    let ff_paths: Vec<&str> = parse_imports_iter(ff_src)
+        .map(|item| item.expect("FF whitespace should be skipped").path)
+        .collect();
+    assert_eq!(ff_paths, vec!["a/util", "b/util"]);
+
+    // 段階 5 指摘 2: 不正な import 群で parse_imports_iter と Builder::eval_ref の
+    // kind / rule / at / message がすべて一致することを確認
+    for src in [
+        "(import a: b)",
+        "(import rin: )",
+        "(import rin:io :io)",
+        "(import std :gui/window)",
+        "(import a:b:c)",
+        "(import a')",
+        "(import a as b')",
+        "(import a (b'))",
+        "(import ./a)",
+        "(import .a)",
+        "(import.a)",
+        "(import -1)",
+        "(import -1a)",
+        "(import a -1)",
+        "(import a -1a)",
+        "(import a / util)",
+        "(import A/b)",
+        "(import a/b ())",
+        "(import a/b as BadAlias)",
+        "(import a/b as if)",
+        "(import game/match)",
+    ] {
+        let parse_err = parse_imports_iter(src)
+            .next()
+            .unwrap()
+            .expect_err(&format!("expected parse_imports_iter error for {src}"));
+        let eval_err = b
+            .eval_ref(src)
+            .expect_err(&format!("expected eval_ref error for {src}"));
+        assert_eq!(parse_err.kind, eval_err.kind(), "kind mismatch for {src}");
+        assert_eq!(parse_err.rule(), eval_err.rule(), "rule mismatch for {src}");
+        assert_eq!(parse_err.at, eval_err.at(), "span mismatch for {src}");
+        assert_eq!(
+            parse_err.message(),
+            eval_err.message(),
+            "message mismatch for {src}"
+        );
+    }
+
     // 指摘 6: `rin:core` の `and`/`or` 例外は置かず [src.keywords] で拒否
     let err = b.eval_ref("(import rin:core (and))").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Parse);

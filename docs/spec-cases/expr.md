@@ -320,9 +320,9 @@
 **入力：**
 
 ```rin
-(import a/util as a)
+(import a/util)
 (import b/util as b)
-(+ a.v b.v)
+(+ util.v b.v)
 ```
 
 **期待結果：**

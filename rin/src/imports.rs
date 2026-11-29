@@ -290,39 +290,25 @@ impl<'a> ImportsIter<'a> {
                 "expected module path",
             ));
         };
-        // 識別子直後の `'` は `[src.ident]` の字句エラー
+        // 識別子直後の `'` は `[src.ident]` の字句エラー（識別子開始位置で報告）
         if self.scanner.peek() == Some(b'\'') {
             return Err(ImportParseError::new(
                 "src.ident",
                 ErrorKind::Lex,
-                self.scanner.span(),
-                "unexpected ''' after identifier",
+                path_span,
+                "single quote '\\'' is not allowed in identifier",
             ));
         }
 
         let path_end = if self.scanner.peek() == Some(b':') {
             self.scanner.bump_byte(); // :
-            if self.scanner.peek().is_none_or(|b| !is_ident_start(b)) {
-                let sp = self.scanner.span();
-                let mut ws_probe = self.scanner;
-                let skipped = ws_probe.skip_ws_and_comments();
-                let msg = if skipped && ws_probe.peek().is_some_and(is_ident_start) {
-                    "whitespace is not allowed around ':' in module path"
-                } else {
-                    "expected module path after ':'"
-                };
-                return Err(ImportParseError::new(
-                    "expr.module",
-                    ErrorKind::Parse,
-                    sp,
-                    msg,
-                ));
-            }
+            let skipped = self.scanner.skip_ws_and_comments();
+            let rest_span = self.scanner.span();
             let Some((_, rest_end)) = self.scanner.read_ident() else {
                 return Err(ImportParseError::new(
                     "expr.module",
                     ErrorKind::Parse,
-                    self.scanner.span(),
+                    rest_span,
                     "expected module path after ':'",
                 ));
             };
@@ -330,15 +316,25 @@ impl<'a> ImportsIter<'a> {
                 return Err(ImportParseError::new(
                     "src.ident",
                     ErrorKind::Lex,
-                    self.scanner.span(),
-                    "unexpected ''' after identifier",
+                    rest_span,
+                    "single quote '\\'' is not allowed in identifier",
                 ));
             }
-            if self.scanner.peek() == Some(b':') {
+            if skipped {
                 return Err(ImportParseError::new(
                     "expr.module",
                     ErrorKind::Parse,
-                    self.scanner.span(),
+                    rest_span,
+                    "whitespace is not allowed around ':' in module path",
+                ));
+            }
+            let mut probe = self.scanner;
+            probe.skip_ws_and_comments();
+            if probe.peek() == Some(b':') {
+                return Err(ImportParseError::new(
+                    "expr.module",
+                    ErrorKind::Parse,
+                    probe.span(),
                     "module path may contain at most one ':'",
                 ));
             }
@@ -427,8 +423,8 @@ impl<'a> ImportsIter<'a> {
                                 return Err(ImportParseError::new(
                                     "src.ident",
                                     ErrorKind::Lex,
-                                    self.scanner.span(),
-                                    "unexpected ''' after identifier",
+                                    nspan,
+                                    "single quote '\\'' is not allowed in identifier",
                                 ));
                             }
                             if is_keyword(name) {
@@ -495,8 +491,8 @@ impl<'a> ImportsIter<'a> {
                     return Err(ImportParseError::new(
                         "src.ident",
                         ErrorKind::Lex,
-                        self.scanner.span(),
-                        "unexpected ''' after identifier",
+                        alias_span,
+                        "single quote '\\'' is not allowed in identifier",
                     ));
                 }
                 let kind = if alias == "*" {
@@ -600,7 +596,7 @@ impl<'a> Scanner<'a> {
         let start = self.pos;
         loop {
             match self.peek() {
-                Some(b' ' | b'\t' | b'\r' | b'\n') => {
+                Some(b' ' | b'\t' | b'\r' | b'\n' | b'\x0c') => {
                     self.bump_byte();
                 }
                 Some(b';') => {
