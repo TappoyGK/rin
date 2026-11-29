@@ -130,19 +130,23 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     assert_eq!(e.rule(), "expr.def");
     assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    let e = b.load_module("map", "(def x 1)").unwrap_err();
+    // モジュールパスは大域値・組み込み名とは衝突しない（import 時のみ束縛名で検査する）
+    b.load_module("map", "(def x 1)").unwrap();
+    b.load_module("a", "(def x 1)").unwrap();
+    let e = b.eval("(import map)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.module");
-    assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    // 既存大域名と同じ名前の load_module は拒否
-    let e = b.load_module("a", "(def x 1)").unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Runtime);
-    assert_eq!(e.rule(), "expr.module");
-    assert_eq!((e.at.line, e.at.col), (0, 0));
+    // 読み込んだだけで import していないモジュール名は def / defn / bind と衝突しない
+    b.load_module("unimported", "(def hp 100) (export hp)")
+        .unwrap();
+    b.eval("(def unimported 1)").unwrap();
 
-    // 読み込み済みモジュール名と同じ名前の def / defn / bind は import の有無によらず拒否
+    // import したモジュール別名と同じ名前の def / defn / bind は拒否
     b.load_module("game", "(def hp 100) (export hp)").unwrap();
+    b.eval("(import game) (import game)").unwrap();
+    assert_eq!(b.eval("game.hp").unwrap(), Value::Int(100));
+
     let e = b.eval("(def game 1)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.def");
@@ -161,10 +165,6 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.module");
     assert_eq!((e.at.line, e.at.col), (0, 0));
-
-    // 同一スコープでの同一モジュールの再 import は許可
-    b.eval("(import game) (import game)").unwrap();
-    assert_eq!(b.eval("game.hp").unwrap(), Value::Int(100));
 
     // モジュール内の重複定義・組み込み上書き・値↔import 衝突は拒否
     let e = b.load_module("dup_m", "(def x 1) (def x 2)").unwrap_err();
@@ -187,10 +187,12 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     // 別モジュール同士で同じ定義名（hp / x）を持つことは許可
     b.load_module(
         "mod_a",
-        "(def val 10) (import game) (import game) (export val)",
+        "(import game) (import game) (def val 10) (export val)",
     )
     .unwrap();
     b.load_module("mod_b", "(def val 20) (export val)").unwrap();
+    b.eval("(import mod_a) (import mod_b) (import dup_m)")
+        .unwrap();
     let mut m = b.freeze().unwrap();
     assert_eq!(
         m.eval("(+ mod_a.val mod_b.val dup_m.x)").unwrap(),

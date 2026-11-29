@@ -94,17 +94,22 @@ pub(crate) struct ValBinding {
 pub(crate) struct ModuleTypeEnv {
     pub(crate) name: RawStr,
     pub(crate) exports_types: RawMap<RawStr, SchemaId>,
+    pub(crate) export_type_names: RawVec<RawStr>,
     pub(crate) exports_vals: RawMap<RawStr, ValBinding>,
     pub(crate) export_val_names: RawVec<RawStr>,
+}
+
+/// 大域環境（ルート）における束縛の由来（同一対象判定・衝突診断用）。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BindingOrigin {
+    Local(Span),
+    Imported { mod_slot: u32, span: Span },
 }
 
 /// 失敗時のゼロ確保ロールバック用スナップショット。
 #[derive(Clone, Copy)]
 pub(crate) struct TypeEnvSnapshot {
-    root_type_slots_len: usize,
-    root_val_slots_len: usize,
-    module_slots_len: usize,
-    root_import_slots_len: usize,
+    commit_seq: u64,
 }
 
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -114,24 +119,27 @@ static NEXT_ENV_ID: AtomicU64 = AtomicU64::new(1);
 /// 永続領域 (`PermArena`) に保持する型環境。
 pub(crate) struct TypeEnv {
     env_id: u64,
+    commit_seq: u64,
     types: RawVec<PermTypeNode>,
     boundary_ok: RawVec<bool>,
     schemas: RawVec<SchemaDef>,
     root_types: RawMap<RawStr, u32>,
-    root_type_slots: RawVec<Option<SchemaId>>,
+    root_type_slots: RawVec<Option<(SchemaId, BindingOrigin, u64)>>,
     root_vals: RawMap<RawStr, u32>,
-    root_val_slots: RawVec<Option<ValBinding>>,
+    root_val_slots: RawVec<Option<(ValBinding, BindingOrigin, u64)>>,
     root_val_names: RawVec<RawStr>,
     modules: RawMap<RawStr, u32>,
-    module_slots: RawVec<Option<ModuleTypeEnv>>,
+    module_slots: RawVec<Option<(ModuleTypeEnv, u64)>>,
     root_imports: RawMap<RawStr, u32>,
-    root_import_slots: RawVec<Option<u32>>,
+    root_import_slots: RawVec<Option<(u32, Span, u64)>>,
+    root_import_names: RawVec<RawStr>,
 }
 
 impl TypeEnv {
     pub(crate) fn new() -> Self {
         Self {
             env_id: NEXT_ENV_ID.fetch_add(1, Ordering::Relaxed),
+            commit_seq: 0,
             types: RawVec::new(),
             boundary_ok: RawVec::new(),
             schemas: RawVec::new(),
@@ -144,7 +152,15 @@ impl TypeEnv {
             module_slots: RawVec::new(),
             root_imports: RawMap::new(),
             root_import_slots: RawVec::new(),
+            root_import_names: RawVec::new(),
         }
+    }
+
+    #[inline]
+    fn next_commit_id(&mut self) -> u64 {
+        let id = self.commit_seq;
+        self.commit_seq += 1;
+        id
     }
 
     #[inline]
@@ -319,9 +335,13 @@ impl TypeEnv {
     }
 
     pub(crate) fn lookup_root_type(&self, name: &str) -> Option<SchemaId> {
+        self.lookup_root_type_entry(name).map(|(sid, _)| sid)
+    }
+
+    pub(crate) fn lookup_root_type_entry(&self, name: &str) -> Option<(SchemaId, BindingOrigin)> {
         let h = fnv1a_bytes(name.as_bytes());
         let slot_idx = self.root_types.get_by(h, |k| k.as_str() == name)?;
-        self.root_type_slots.as_slice()[slot_idx as usize]
+        self.root_type_slots.as_slice()[slot_idx as usize].map(|(sid, orig, _)| (sid, orig))
     }
 
     pub(crate) fn define_root_type(
@@ -332,9 +352,29 @@ impl TypeEnv {
         schema_id: SchemaId,
         span: Span,
     ) -> Result<(), ErrRecorded> {
+        self.define_root_type_with_origin(
+            perm,
+            core,
+            name,
+            schema_id,
+            BindingOrigin::Local(span),
+            span,
+        )
+    }
+
+    pub(crate) fn define_root_type_with_origin(
+        &mut self,
+        perm: &mut PermArena,
+        core: &mut AllocCore<'_>,
+        name: &str,
+        schema_id: SchemaId,
+        origin: BindingOrigin,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
         let h = fnv1a_bytes(name.as_bytes());
+        let cid = self.next_commit_id();
         if let Some(slot_idx) = self.root_types.get_by(h, |k| k.as_str() == name) {
-            self.root_type_slots.as_mut_slice()[slot_idx as usize] = Some(schema_id);
+            self.root_type_slots.as_mut_slice()[slot_idx as usize] = Some((schema_id, origin, cid));
             return Ok(());
         }
         let Some(raw_name) = RawStr::from_perm(perm, core, name) else {
@@ -348,7 +388,7 @@ impl TypeEnv {
         let slot_idx = self.root_type_slots.len() as u32;
         if self
             .root_type_slots
-            .push_perm(perm, core, Some(schema_id))
+            .push_perm(perm, core, Some((schema_id, origin, cid)))
             .is_none()
         {
             return Err(core.err_str(
@@ -376,9 +416,13 @@ impl TypeEnv {
     }
 
     pub(crate) fn lookup_root_val(&self, name: &str) -> Option<ValBinding> {
+        self.lookup_root_val_entry(name).map(|(vb, _)| vb)
+    }
+
+    pub(crate) fn lookup_root_val_entry(&self, name: &str) -> Option<(ValBinding, BindingOrigin)> {
         let h = fnv1a_bytes(name.as_bytes());
         let slot_idx = self.root_vals.get_by(h, |k| k.as_str() == name)?;
-        self.root_val_slots.as_slice()[slot_idx as usize]
+        self.root_val_slots.as_slice()[slot_idx as usize].map(|(vb, orig, _)| (vb, orig))
     }
 
     pub(crate) fn define_root_val(
@@ -389,9 +433,29 @@ impl TypeEnv {
         binding: ValBinding,
         span: Span,
     ) -> Result<(), ErrRecorded> {
+        self.define_root_val_with_origin(
+            perm,
+            core,
+            name,
+            binding,
+            BindingOrigin::Local(span),
+            span,
+        )
+    }
+
+    pub(crate) fn define_root_val_with_origin(
+        &mut self,
+        perm: &mut PermArena,
+        core: &mut AllocCore<'_>,
+        name: &str,
+        binding: ValBinding,
+        origin: BindingOrigin,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
         let h = fnv1a_bytes(name.as_bytes());
+        let cid = self.next_commit_id();
         if let Some(slot_idx) = self.root_vals.get_by(h, |k| k.as_str() == name) {
-            self.root_val_slots.as_mut_slice()[slot_idx as usize] = Some(binding);
+            self.root_val_slots.as_mut_slice()[slot_idx as usize] = Some((binding, origin, cid));
             return Ok(());
         }
         let Some(raw_name) = RawStr::from_perm(perm, core, name) else {
@@ -405,7 +469,7 @@ impl TypeEnv {
         let slot_idx = self.root_val_slots.len() as u32;
         if self
             .root_val_slots
-            .push_perm(perm, core, Some(binding))
+            .push_perm(perm, core, Some((binding, origin, cid)))
             .is_none()
             || self
                 .root_val_names
@@ -439,7 +503,7 @@ impl TypeEnv {
     pub(crate) fn lookup_module(&self, name: &str) -> Option<(u32, &ModuleTypeEnv)> {
         let h = fnv1a_bytes(name.as_bytes());
         let slot_idx = self.modules.get_by(h, |k| k.as_str() == name)?;
-        let env = self.module_slots.as_slice()[slot_idx as usize].as_ref()?;
+        let (env, _) = self.module_slots.as_slice()[slot_idx as usize].as_ref()?;
         Some((slot_idx, env))
     }
 
@@ -448,6 +512,7 @@ impl TypeEnv {
             .as_slice()
             .get(slot_idx as usize)?
             .as_ref()
+            .map(|(env, _)| env)
     }
 
     pub(crate) fn define_module(
@@ -459,12 +524,17 @@ impl TypeEnv {
     ) -> Result<u32, ErrRecorded> {
         let name = env.name.as_str();
         let h = fnv1a_bytes(name.as_bytes());
+        let cid = self.next_commit_id();
         if let Some(slot_idx) = self.modules.get_by(h, |k| k.as_str() == name) {
-            self.module_slots.as_mut_slice()[slot_idx as usize] = Some(env);
+            self.module_slots.as_mut_slice()[slot_idx as usize] = Some((env, cid));
             return Ok(slot_idx);
         }
         let slot_idx = self.module_slots.len() as u32;
-        if self.module_slots.push_perm(perm, core, Some(env)).is_none() {
+        if self
+            .module_slots
+            .push_perm(perm, core, Some((env, cid)))
+            .is_none()
+        {
             return Err(core.err_str(
                 "eval.limits",
                 ErrorKind::TooMuchMemory,
@@ -490,9 +560,13 @@ impl TypeEnv {
     }
 
     pub(crate) fn lookup_root_import(&self, name: &str) -> Option<u32> {
+        self.lookup_root_import_entry(name).map(|(slot, _)| slot)
+    }
+
+    pub(crate) fn lookup_root_import_entry(&self, name: &str) -> Option<(u32, Span)> {
         let h = fnv1a_bytes(name.as_bytes());
         let slot_idx = self.root_imports.get_by(h, |k| k.as_str() == name)?;
-        self.root_import_slots.as_slice()[slot_idx as usize]
+        self.root_import_slots.as_slice()[slot_idx as usize].map(|(slot, sp, _)| (slot, sp))
     }
 
     pub(crate) fn define_root_import(
@@ -504,8 +578,9 @@ impl TypeEnv {
         span: Span,
     ) -> Result<(), ErrRecorded> {
         let h = fnv1a_bytes(name.as_bytes());
+        let cid = self.next_commit_id();
         if let Some(slot_idx) = self.root_imports.get_by(h, |k| k.as_str() == name) {
-            self.root_import_slots.as_mut_slice()[slot_idx as usize] = Some(mod_slot);
+            self.root_import_slots.as_mut_slice()[slot_idx as usize] = Some((mod_slot, span, cid));
             return Ok(());
         }
         let Some(raw_name) = RawStr::from_perm(perm, core, name) else {
@@ -519,8 +594,12 @@ impl TypeEnv {
         let slot_idx = self.root_import_slots.len() as u32;
         if self
             .root_import_slots
-            .push_perm(perm, core, Some(mod_slot))
+            .push_perm(perm, core, Some((mod_slot, span, cid)))
             .is_none()
+            || self
+                .root_import_names
+                .push_perm(perm, core, raw_name)
+                .is_none()
             || self
                 .root_imports
                 .insert_perm(perm, core, h, raw_name, slot_idx, |a, b| {
@@ -546,36 +625,49 @@ impl TypeEnv {
             .filter_map(|(i, slot)| slot.map(|_| self.root_val_names.as_slice()[i].as_str()))
     }
 
+    pub(crate) fn iter_root_import_names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.root_import_slots
+            .as_slice()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.map(|_| self.root_import_names.as_slice()[i].as_str()))
+    }
+
     pub(crate) fn iter_module_names(&self) -> impl Iterator<Item = &str> + '_ {
         self.module_slots
             .as_slice()
             .iter()
-            .filter_map(|slot| slot.as_ref().map(|m| m.name.as_str()))
+            .filter_map(|slot| slot.as_ref().map(|(m, _)| m.name.as_str()))
     }
 
     /// 失敗時の巻き戻し用スナップショットを取得する。
     pub(crate) fn snapshot(&self) -> TypeEnvSnapshot {
         TypeEnvSnapshot {
-            root_type_slots_len: self.root_type_slots.len(),
-            root_val_slots_len: self.root_val_slots.len(),
-            module_slots_len: self.module_slots.len(),
-            root_import_slots_len: self.root_import_slots.len(),
+            commit_seq: self.commit_seq,
         }
     }
 
-    /// 追加確保なしで指定スナップショット以降の新規定義を取り消す。
+    /// 追加確保なしで指定スナップショット以降の新規・再登録定義を取り消す。
     pub(crate) fn rollback(&mut self, snap: TypeEnvSnapshot) {
-        for slot in &mut self.root_type_slots.as_mut_slice()[snap.root_type_slots_len..] {
-            *slot = None;
+        for slot in self.root_type_slots.as_mut_slice() {
+            if slot.is_some_and(|(_, _, cid)| cid >= snap.commit_seq) {
+                *slot = None;
+            }
         }
-        for slot in &mut self.root_val_slots.as_mut_slice()[snap.root_val_slots_len..] {
-            *slot = None;
+        for slot in self.root_val_slots.as_mut_slice() {
+            if slot.is_some_and(|(_, _, cid)| cid >= snap.commit_seq) {
+                *slot = None;
+            }
         }
-        for slot in &mut self.module_slots.as_mut_slice()[snap.module_slots_len..] {
-            *slot = None;
+        for slot in self.module_slots.as_mut_slice() {
+            if slot.is_some_and(|(_, cid)| cid >= snap.commit_seq) {
+                *slot = None;
+            }
         }
-        for slot in &mut self.root_import_slots.as_mut_slice()[snap.root_import_slots_len..] {
-            *slot = None;
+        for slot in self.root_import_slots.as_mut_slice() {
+            if slot.is_some_and(|(_, _, cid)| cid >= snap.commit_seq) {
+                *slot = None;
+            }
         }
     }
 

@@ -312,7 +312,13 @@ impl<'a> TypeChecker<'a, '_> {
         if let Some(ty) = self.local_val_map.get_by(h, |k| k.as_str() == name) {
             return Ok(ty);
         }
-        // 3. 永続環境の大域束縛（モジュール内部では参照しない）
+        // 2.5 非修飾 import された値
+        if let Some((vb, _, _)) = self.imported_vals.get_by(h, |k| k.as_str() == name) {
+            return self
+                .wpool
+                .alloc_node(self.work, self.core, WorkTypeNode::Perm(vb.ty), span);
+        }
+        // 3. 永続環境の大域束縛（モジュール内部では参照しない。ルートでの非修飾 import も含む）
         if self.opts.module_name.is_none()
             && let Some(vb) = self.env.lookup_root_val(name)
         {
@@ -330,8 +336,8 @@ impl<'a> TypeChecker<'a, '_> {
                 .wpool
                 .alloc_node(self.work, self.core, WorkTypeNode::Builtin(b), span);
         }
-        // 6. import 済みモジュール（凍結環境では読み込み済み全モジュールも参照可）
-        if let Some(slot_idx) = self.imported_modules.get_by(h, |k| k.as_str() == name) {
+        // 6. import 済みモジュール別名（凍結環境でも読み込み段階で import した大域別名のみ参照可）
+        if let Some((slot_idx, _)) = self.imported_modules.get_by(h, |k| k.as_str() == name) {
             return self.wpool.alloc_node(
                 self.work,
                 self.core,
@@ -341,16 +347,6 @@ impl<'a> TypeChecker<'a, '_> {
         }
         if self.opts.module_name.is_none()
             && let Some(slot_idx) = self.env.lookup_root_import(name)
-        {
-            return self.wpool.alloc_node(
-                self.work,
-                self.core,
-                WorkTypeNode::Module(slot_idx),
-                span,
-            );
-        }
-        if self.opts.frozen
-            && let Some((slot_idx, _)) = self.env.lookup_module(name)
         {
             return self.wpool.alloc_node(
                 self.work,
@@ -373,37 +369,30 @@ impl<'a> TypeChecker<'a, '_> {
             .as_slice()
             .iter()
             .map(|(n, _, _)| n.as_str());
+        let imported_vals_iter = self
+            .imported_val_list
+            .as_slice()
+            .iter()
+            .map(|(n, _, _, _)| n.as_str());
         let builtins_iter = BuiltinId::ALL
             .iter()
             .map(|b| b.name())
             .chain(std::iter::once("pi"));
         if self.opts.module_name.is_none() {
             let root_vals = self.env.iter_root_val_names();
-            if self.opts.frozen {
-                let mods = self.env.iter_module_names();
-                crate::diagnostic::write_suggest(
-                    out,
-                    name,
-                    scopes_iter
-                        .chain(defs_iter)
-                        .chain(defns_iter)
-                        .chain(imports_iter)
-                        .chain(root_vals)
-                        .chain(builtins_iter)
-                        .chain(mods),
-                );
-            } else {
-                crate::diagnostic::write_suggest(
-                    out,
-                    name,
-                    scopes_iter
-                        .chain(defs_iter)
-                        .chain(defns_iter)
-                        .chain(imports_iter)
-                        .chain(root_vals)
-                        .chain(builtins_iter),
-                );
-            }
+            let root_imports = self.env.iter_root_import_names();
+            crate::diagnostic::write_suggest(
+                out,
+                name,
+                scopes_iter
+                    .chain(defs_iter)
+                    .chain(defns_iter)
+                    .chain(imports_iter)
+                    .chain(imported_vals_iter)
+                    .chain(root_vals)
+                    .chain(root_imports)
+                    .chain(builtins_iter),
+            );
         } else {
             crate::diagnostic::write_suggest(
                 out,
@@ -412,6 +401,7 @@ impl<'a> TypeChecker<'a, '_> {
                     .chain(defs_iter)
                     .chain(defns_iter)
                     .chain(imports_iter)
+                    .chain(imported_vals_iter)
                     .chain(builtins_iter),
             );
         }

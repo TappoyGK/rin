@@ -191,14 +191,6 @@ impl<'a, 'p> Runner<'a, 'p> {
             self.pool.retain_val(v);
             return Ok(v);
         }
-        if self.frozen
-            && self.active_module.is_none()
-            && let Some(name) = self.syms.name(id)
-            && let Some(v) = self.modules.get_val(name)
-        {
-            self.pool.retain_val(v);
-            return Ok(v);
-        }
         Err(self.unknown_name(id, chunk, ip))
     }
 
@@ -207,10 +199,6 @@ impl<'a, 'p> Runner<'a, 'p> {
     fn unknown_name(&mut self, id: u32, chunk: &Chunk, ip: usize) -> ErrRecorded {
         let span = chunk.spans[ip];
         let name = self.syms.name(id).unwrap_or("?");
-        let frozen_mod_names = (self.frozen && self.active_module.is_none())
-            .then(|| self.modules.loaded_names())
-            .into_iter()
-            .flatten();
         let active_mod = self.active_module;
         let out = self
             .pool
@@ -224,7 +212,6 @@ impl<'a, 'p> Runner<'a, 'p> {
             chunk
                 .visible_names(ip)
                 .chain(global_bound_names(self.syms, self.globals))
-                .chain(frozen_mod_names)
                 .chain(
                     active_mod
                         .into_iter()
@@ -273,14 +260,6 @@ impl<'a, 'p> Runner<'a, 'p> {
                     rule,
                     span,
                     format_args!("'{name}' is already defined"),
-                ));
-            }
-            if self.modules.get_val(name).is_some() {
-                self.pool.release_val(val);
-                return Err(self.err_runtime_fmt(
-                    rule,
-                    span,
-                    format_args!("'{name}' conflicts with loaded module '{name}'"),
                 ));
             }
             if self

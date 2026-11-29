@@ -146,25 +146,41 @@ fn execute(
         .iter()
         .map(|p| Ok((p.display().to_string(), read(p)?)))
         .collect::<Result<_, String>>()?;
-    let mut module_files = BTreeSet::new();
-    for path in module_paths {
-        if !path.is_dir() {
+    let mut module_entries: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen_files = BTreeSet::new();
+    for root in module_paths {
+        if !root.is_dir() {
             return Err(format!(
                 "{}: --module-path requires a directory",
-                path.display()
+                root.display()
             ));
         }
-        discover(path, Discovery::Modules, true, &mut module_files)?;
+        let canon_root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let mut found = BTreeSet::new();
+        discover(root, Discovery::Modules, true, &mut found)?;
+        for file in found {
+            if !seen_files.insert(file.clone()) {
+                continue;
+            }
+            let rel = file
+                .strip_prefix(&canon_root)
+                .map_err(|_| format!("{}: invalid module path", file.display()))?;
+            let rel_no_ext = rel.with_extension("");
+            let mut parts = Vec::new();
+            for comp in rel_no_ext.components() {
+                let s = comp
+                    .as_os_str()
+                    .to_str()
+                    .ok_or_else(|| format!("{}: invalid module name", file.display()))?;
+                parts.push(s);
+            }
+            let name = parts.join("/");
+            module_entries.push((name, file));
+        }
     }
-    let modules: Vec<_> = module_files
+    let modules: Vec<_> = module_entries
         .iter()
-        .map(|p| {
-            let name = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| format!("{}: invalid module name", p.display()))?;
-            Ok((name.to_string(), read(p)?))
-        })
+        .map(|(name, p)| Ok((name.clone(), read(p)?)))
         .collect::<Result<_, String>>()?;
     let source_refs: Vec<_> = sources
         .iter()

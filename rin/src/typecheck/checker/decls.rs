@@ -24,12 +24,50 @@ impl<'a> TypeChecker<'a, '_> {
                 "duplicate defschema name in same unit",
             ));
         }
-        if self.opts.module_name.is_none() && self.env.lookup_root_type(name).is_some() {
-            return Err(self.type_err(
+        if let Some((_, mod_slot, imp_span)) = self.imported_types.get_by(h, |k| k.as_str() == name)
+        {
+            let mpath = self
+                .env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
                 "type.defschema",
+                ErrorKind::Type,
                 span,
-                "cannot redefine existing schema type",
+                format_args!(
+                    "type '{name}' conflicts with imported type from '{mpath}' at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
             ));
+        }
+        if self.opts.module_name.is_none()
+            && let Some((_, orig)) = self.env.lookup_root_type_entry(name)
+        {
+            return match orig {
+                BindingOrigin::Imported {
+                    mod_slot,
+                    span: imp_span,
+                } => {
+                    let mpath = self
+                        .env
+                        .get_module(mod_slot)
+                        .map_or("?", |m| m.name.as_str());
+                    Err(self.core.err_fmt(
+                        "type.defschema",
+                        ErrorKind::Type,
+                        span,
+                        format_args!(
+                            "type '{name}' conflicts with imported type from '{mpath}' at {}:{}",
+                            imp_span.line, imp_span.col
+                        ),
+                    ))
+                }
+                BindingOrigin::Local(_) => Err(self.type_err(
+                    "type.defschema",
+                    span,
+                    "cannot redefine existing schema type",
+                )),
+            };
         }
         let idx = self.wpool.local_schemas.len() as u32;
         if self
@@ -405,18 +443,479 @@ impl<'a> TypeChecker<'a, '_> {
         res
     }
 
+    pub(super) fn process_import(
+        &mut self,
+        imp: &ImportExpr,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
+        let path = imp.path.as_str();
+        let Some((slot_idx, _)) = self.env.lookup_module(path) else {
+            use std::fmt::Write as _;
+            let out = self
+                .core
+                .error
+                .begin_msg("expr.module", ErrorKind::Runtime, imp.path_span);
+            if crate::lexer::is_builtin_module_path(path) {
+                let _ = write!(out, "unknown builtin module '{path}'");
+            } else {
+                let _ = write!(out, "unknown module '{path}'");
+                crate::diagnostic::write_suggest(out, path, self.env.iter_module_names());
+            }
+            return Err(ErrRecorded);
+        };
+
+        match imp.kind {
+            ImportKind::Tail { alias } => {
+                self.bind_imported_module(alias, slot_idx, span)?;
+            }
+            ImportKind::Alias { alias, alias_span } => {
+                self.bind_imported_module(alias, slot_idx, alias_span)?;
+            }
+            ImportKind::Names(names) => {
+                for &item in names.as_slice() {
+                    let sname = item.name.as_str();
+                    let sh = fnv1a_bytes(sname.as_bytes());
+                    let (val_opt, type_opt) = {
+                        let menv = self.env.get_module(slot_idx).expect("module slot");
+                        let v = menv.exports_vals.get_by(sh, |k| k.as_str() == sname);
+                        let t = menv.exports_types.get_by(sh, |k| k.as_str() == sname);
+                        (v, t)
+                    };
+                    if let Some(vb) = val_opt {
+                        self.bind_imported_val(item.name, vb, slot_idx, item.span)?;
+                    } else if let Some(sid) = type_opt {
+                        self.bind_imported_type(item.name, sid, slot_idx, item.span)?;
+                    } else {
+                        use std::fmt::Write as _;
+                        let out =
+                            self.core
+                                .error
+                                .begin_msg("expr.module", ErrorKind::Type, item.span);
+                        let _ = write!(out, "module '{path}' does not export '{sname}'");
+                        let menv = self.env.get_module(slot_idx).expect("module slot");
+                        crate::diagnostic::write_available(
+                            out,
+                            "exports",
+                            menv.export_val_names
+                                .as_slice()
+                                .iter()
+                                .chain(menv.export_type_names.as_slice().iter())
+                                .map(|s| s.as_str()),
+                        );
+                        return Err(ErrRecorded);
+                    }
+                }
+            }
+            ImportKind::Glob => {
+                let (val_count, type_count) = {
+                    let menv = self.env.get_module(slot_idx).expect("module slot");
+                    (menv.export_val_names.len(), menv.export_type_names.len())
+                };
+                for i in 0..val_count {
+                    let (ename, vb) = {
+                        let menv = self.env.get_module(slot_idx).expect("module slot");
+                        let ename = menv.export_val_names.as_slice()[i];
+                        let eh = fnv1a_bytes(ename.as_bytes());
+                        let vb = menv
+                            .exports_vals
+                            .get_by(eh, |k| k.as_str() == ename.as_str())
+                            .expect("export val");
+                        (ename, vb)
+                    };
+                    self.bind_imported_val(ename, vb, slot_idx, span)?;
+                }
+                for i in 0..type_count {
+                    let (tname, sid) = {
+                        let menv = self.env.get_module(slot_idx).expect("module slot");
+                        let tname = menv.export_type_names.as_slice()[i];
+                        let th = fnv1a_bytes(tname.as_bytes());
+                        let sid = menv
+                            .exports_types
+                            .get_by(th, |k| k.as_str() == tname.as_str())
+                            .expect("export type");
+                        (tname, sid)
+                    };
+                    self.bind_imported_type(tname, sid, slot_idx, span)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_imported_module(
+        &mut self,
+        alias: RawStr,
+        slot_idx: u32,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
+        let name = alias.as_str();
+        let h = fnv1a_bytes(name.as_bytes());
+        if crate::bytecode::static_sym_id(name).is_some() {
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!("cannot import module as '{name}': conflicts with builtin"),
+            ));
+        }
+        if let Some((prev_slot, prev_span)) =
+            self.imported_modules.get_by(h, |k| k.as_str() == name)
+        {
+            if prev_slot == slot_idx {
+                return Ok(());
+            }
+            let prev_path = self
+                .env
+                .get_module(prev_slot)
+                .map_or("?", |m| m.name.as_str());
+            let new_path = self
+                .env
+                .get_module(slot_idx)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "import alias '{name}' for '{new_path}' conflicts with '{prev_path}' imported at {}:{}",
+                    prev_span.line, prev_span.col
+                ),
+            ));
+        }
+        if let Some((_, prev_slot, prev_span)) =
+            self.imported_vals.get_by(h, |k| k.as_str() == name)
+        {
+            let prev_path = self
+                .env
+                .get_module(prev_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "import alias '{name}' conflicts with symbol imported from '{prev_path}' at {}:{}",
+                    prev_span.line, prev_span.col
+                ),
+            ));
+        }
+        if self.opts.module_name.is_none() {
+            if let Some((prev_slot, prev_span)) = self.env.lookup_root_import_entry(name) {
+                if prev_slot == slot_idx {
+                    return Ok(());
+                }
+                let prev_path = self
+                    .env
+                    .get_module(prev_slot)
+                    .map_or("?", |m| m.name.as_str());
+                let new_path = self
+                    .env
+                    .get_module(slot_idx)
+                    .map_or("?", |m| m.name.as_str());
+                return Err(self.core.err_fmt(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    span,
+                    format_args!(
+                        "import alias '{name}' for '{new_path}' conflicts with '{prev_path}' imported at {}:{}",
+                        prev_span.line, prev_span.col
+                    ),
+                ));
+            }
+            if let Some((_, orig)) = self.env.lookup_root_val_entry(name) {
+                return match orig {
+                    BindingOrigin::Imported {
+                        mod_slot: prev_slot,
+                        span: prev_span,
+                    } => {
+                        let prev_path = self
+                            .env
+                            .get_module(prev_slot)
+                            .map_or("?", |m| m.name.as_str());
+                        Err(self.core.err_fmt(
+                            "expr.module",
+                            ErrorKind::Runtime,
+                            span,
+                            format_args!(
+                                "import alias '{name}' conflicts with symbol imported from '{prev_path}' at {}:{}",
+                                prev_span.line, prev_span.col
+                            ),
+                        ))
+                    }
+                    BindingOrigin::Local(prev_span) => Err(self.core.err_fmt(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        span,
+                        format_args!(
+                            "import alias '{name}' conflicts with existing definition at {}:{}",
+                            prev_span.line, prev_span.col
+                        ),
+                    )),
+                };
+            }
+        }
+        if self
+            .imported_modules
+            .insert_work(self.work, self.core, h, alias, (slot_idx, span), |a, b| {
+                a.as_str() == b.as_str()
+            })
+            .is_none()
+            || self
+                .local_imports
+                .push_work(self.work, self.core, (alias, slot_idx, span))
+                .is_none()
+        {
+            return Err(oom(self.core, span));
+        }
+        Ok(())
+    }
+
+    fn bind_imported_val(
+        &mut self,
+        sym: RawStr,
+        vb: ValBinding,
+        slot_idx: u32,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
+        let name = sym.as_str();
+        let h = fnv1a_bytes(name.as_bytes());
+        if crate::bytecode::static_sym_id(name).is_some() {
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!("cannot import '{name}': conflicts with builtin"),
+            ));
+        }
+        if let Some((prev_slot, prev_span)) =
+            self.imported_modules.get_by(h, |k| k.as_str() == name)
+        {
+            let prev_path = self
+                .env
+                .get_module(prev_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "imported symbol '{name}' conflicts with module alias '{name}' for '{prev_path}' imported at {}:{}",
+                    prev_span.line, prev_span.col
+                ),
+            ));
+        }
+        if let Some((_, prev_slot, prev_span)) =
+            self.imported_vals.get_by(h, |k| k.as_str() == name)
+        {
+            if prev_slot == slot_idx {
+                return Ok(());
+            }
+            let prev_path = self
+                .env
+                .get_module(prev_slot)
+                .map_or("?", |m| m.name.as_str());
+            let new_path = self
+                .env
+                .get_module(slot_idx)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "imported symbol '{name}' from '{new_path}' conflicts with '{name}' imported from '{prev_path}' at {}:{}",
+                    prev_span.line, prev_span.col
+                ),
+            ));
+        }
+        if self.opts.module_name.is_none() {
+            if let Some((prev_slot, prev_span)) = self.env.lookup_root_import_entry(name) {
+                let prev_path = self
+                    .env
+                    .get_module(prev_slot)
+                    .map_or("?", |m| m.name.as_str());
+                return Err(self.core.err_fmt(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    span,
+                    format_args!(
+                        "imported symbol '{name}' conflicts with module alias '{name}' for '{prev_path}' imported at {}:{}",
+                        prev_span.line, prev_span.col
+                    ),
+                ));
+            }
+            if let Some((_, orig)) = self.env.lookup_root_val_entry(name) {
+                return match orig {
+                    BindingOrigin::Imported {
+                        mod_slot: prev_slot,
+                        span: prev_span,
+                    } => {
+                        if prev_slot == slot_idx {
+                            return Ok(());
+                        }
+                        let prev_path = self
+                            .env
+                            .get_module(prev_slot)
+                            .map_or("?", |m| m.name.as_str());
+                        let new_path = self
+                            .env
+                            .get_module(slot_idx)
+                            .map_or("?", |m| m.name.as_str());
+                        Err(self.core.err_fmt(
+                            "expr.module",
+                            ErrorKind::Runtime,
+                            span,
+                            format_args!(
+                                "imported symbol '{name}' from '{new_path}' conflicts with '{name}' imported from '{prev_path}' at {}:{}",
+                                prev_span.line, prev_span.col
+                            ),
+                        ))
+                    }
+                    BindingOrigin::Local(prev_span) => Err(self.core.err_fmt(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        span,
+                        format_args!(
+                            "imported symbol '{name}' conflicts with existing definition at {}:{}",
+                            prev_span.line, prev_span.col
+                        ),
+                    )),
+                };
+            }
+        }
+        if self
+            .imported_vals
+            .insert_work(
+                self.work,
+                self.core,
+                h,
+                sym,
+                (vb, slot_idx, span),
+                |a, b| a.as_str() == b.as_str(),
+            )
+            .is_none()
+            || self
+                .imported_val_list
+                .push_work(self.work, self.core, (sym, vb, slot_idx, span))
+                .is_none()
+        {
+            return Err(oom(self.core, span));
+        }
+        Ok(())
+    }
+
+    fn bind_imported_type(
+        &mut self,
+        sym: RawStr,
+        sid: SchemaId,
+        slot_idx: u32,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
+        let name = sym.as_str();
+        let h = fnv1a_bytes(name.as_bytes());
+        if is_builtin_type_name(name) {
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!("cannot import type '{name}': conflicts with builtin type"),
+            ));
+        }
+        if let Some((prev_sid, prev_slot, prev_span)) =
+            self.imported_types.get_by(h, |k| k.as_str() == name)
+        {
+            if prev_slot == slot_idx && prev_sid == sid {
+                return Ok(());
+            }
+            let prev_path = self
+                .env
+                .get_module(prev_slot)
+                .map_or("?", |m| m.name.as_str());
+            let new_path = self
+                .env
+                .get_module(slot_idx)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "imported type '{name}' from '{new_path}' conflicts with '{name}' imported from '{prev_path}' at {}:{}",
+                    prev_span.line, prev_span.col
+                ),
+            ));
+        }
+        if self.opts.module_name.is_none()
+            && let Some((prev_sid, orig)) = self.env.lookup_root_type_entry(name)
+        {
+            return match orig {
+                BindingOrigin::Imported {
+                    mod_slot: prev_slot,
+                    span: prev_span,
+                } => {
+                    if prev_slot == slot_idx && prev_sid == sid {
+                        return Ok(());
+                    }
+                    let prev_path = self
+                        .env
+                        .get_module(prev_slot)
+                        .map_or("?", |m| m.name.as_str());
+                    let new_path = self
+                        .env
+                        .get_module(slot_idx)
+                        .map_or("?", |m| m.name.as_str());
+                    Err(self.core.err_fmt(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        span,
+                        format_args!(
+                            "imported type '{name}' from '{new_path}' conflicts with '{name}' imported from '{prev_path}' at {}:{}",
+                            prev_span.line, prev_span.col
+                        ),
+                    ))
+                }
+                BindingOrigin::Local(prev_span) => Err(self.core.err_fmt(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    span,
+                    format_args!(
+                        "imported type '{name}' conflicts with existing type definition at {}:{}",
+                        prev_span.line, prev_span.col
+                    ),
+                )),
+            };
+        }
+        if self
+            .imported_types
+            .insert_work(
+                self.work,
+                self.core,
+                h,
+                sym,
+                (sid, slot_idx, span),
+                |a, b| a.as_str() == b.as_str(),
+            )
+            .is_none()
+            || self
+                .imported_type_list
+                .push_work(self.work, self.core, (sym, sid, slot_idx, span))
+                .is_none()
+        {
+            return Err(oom(self.core, span));
+        }
+        Ok(())
+    }
+
     pub(super) fn check_no_val_redef(
         &mut self,
         name: &str,
         span: Span,
         rule: &'static str,
     ) -> Result<(), ErrRecorded> {
-        let emit = |core: &mut AllocCore<'_>, msg: &str| -> ErrRecorded {
-            if rule == "expr.defn" {
-                core.err_str("expr.defn", ErrorKind::Runtime, span, msg)
-            } else {
-                core.err_str("expr.def", ErrorKind::Runtime, span, msg)
-            }
+        let rule_id = if rule == "expr.defn" {
+            "expr.defn"
+        } else {
+            "expr.def"
         };
         let h = fnv1a_bytes(name.as_bytes());
         if self
@@ -424,30 +923,97 @@ impl<'a> TypeChecker<'a, '_> {
             .get_by(h, |k| k.as_str() == name)
             .is_some()
         {
-            return Err(emit(self.core, "cannot redefine name in same unit"));
+            return Err(self.core.err_str(
+                rule_id,
+                ErrorKind::Runtime,
+                span,
+                "cannot redefine name in same unit",
+            ));
         }
-        if self.opts.module_name.is_none() && self.env.lookup_root_val(name).is_some() {
-            return Err(emit(self.core, "cannot redefine existing global name"));
+        if let Some((mod_slot, imp_span)) = self.imported_modules.get_by(h, |k| k.as_str() == name)
+        {
+            let mpath = self
+                .env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                rule_id,
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "'{name}' conflicts with module alias for '{mpath}' imported at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            ));
+        }
+        if let Some((_, mod_slot, imp_span)) = self.imported_vals.get_by(h, |k| k.as_str() == name)
+        {
+            let mpath = self
+                .env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                rule_id,
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "'{name}' conflicts with symbol imported from '{mpath}' at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            ));
+        }
+        if self.opts.module_name.is_none() {
+            if let Some((mod_slot, imp_span)) = self.env.lookup_root_import_entry(name) {
+                let mpath = self
+                    .env
+                    .get_module(mod_slot)
+                    .map_or("?", |m| m.name.as_str());
+                return Err(self.core.err_fmt(
+                    rule_id,
+                    ErrorKind::Runtime,
+                    span,
+                    format_args!(
+                        "'{name}' conflicts with module alias for '{mpath}' imported at {}:{}",
+                        imp_span.line, imp_span.col
+                    ),
+                ));
+            }
+            if let Some((_, orig)) = self.env.lookup_root_val_entry(name) {
+                return match orig {
+                    BindingOrigin::Imported {
+                        mod_slot,
+                        span: imp_span,
+                    } => {
+                        let mpath = self
+                            .env
+                            .get_module(mod_slot)
+                            .map_or("?", |m| m.name.as_str());
+                        Err(self.core.err_fmt(
+                            rule_id,
+                            ErrorKind::Runtime,
+                            span,
+                            format_args!(
+                                "'{name}' conflicts with symbol imported from '{mpath}' at {}:{}",
+                                imp_span.line, imp_span.col
+                            ),
+                        ))
+                    }
+                    BindingOrigin::Local(_) => Err(self.core.err_str(
+                        rule_id,
+                        ErrorKind::Runtime,
+                        span,
+                        "cannot redefine existing global name",
+                    )),
+                };
+            }
         }
         if crate::bytecode::static_sym_id(name).is_some() {
-            return Err(if rule == "expr.defn" {
-                self.core.err_fmt(
-                    "expr.defn",
-                    ErrorKind::Runtime,
-                    span,
-                    format_args!("cannot redefine builtin '{name}'"),
-                )
-            } else {
-                self.core.err_fmt(
-                    "expr.def",
-                    ErrorKind::Runtime,
-                    span,
-                    format_args!("cannot redefine builtin '{name}'"),
-                )
-            });
-        }
-        if self.opts.module_name.is_none() && self.env.lookup_module(name).is_some() {
-            return Err(emit(self.core, "cannot redefine loaded module name"));
+            return Err(self.core.err_fmt(
+                rule_id,
+                ErrorKind::Runtime,
+                span,
+                format_args!("cannot redefine builtin '{name}'"),
+            ));
         }
         Ok(())
     }
@@ -463,16 +1029,10 @@ impl<'a> TypeChecker<'a, '_> {
             let mod_slot = self
                 .imported_modules
                 .get_by(mh, |k| k.as_str() == mname.as_str())
+                .map(|(slot, _)| slot)
                 .or_else(|| {
                     if self.opts.module_name.is_none() {
                         self.env.lookup_root_import(mname.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| {
-                    if self.opts.frozen {
-                        self.env.lookup_module(mname.as_str()).map(|(idx, _)| idx)
                     } else {
                         None
                     }
@@ -499,6 +1059,13 @@ impl<'a> TypeChecker<'a, '_> {
             .get_by(h, |k| k.as_str() == name.as_str())
         {
             return Ok(WorkSchemaId::Local(lidx));
+        }
+        if let Some((sid, _, _)) = self
+            .imported_types
+            .get_by(h, |k| k.as_str() == name.as_str())
+        {
+            self.add_perm_schema_budget(sid);
+            return Ok(WorkSchemaId::Perm(sid));
         }
         if self.opts.module_name.is_none()
             && let Some(sid) = self.env.lookup_root_type(name.as_str())

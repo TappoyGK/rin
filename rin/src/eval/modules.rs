@@ -18,22 +18,36 @@ impl EnvState<'_> {
         name: &str,
         source: &str,
     ) -> Result<(), ErrRecorded> {
+        self.load_module_inner_with_id(name, source).map(|_| ())
+    }
+
+    pub(super) fn load_module_inner_with_id(
+        &mut self,
+        name: &str,
+        source: &str,
+    ) -> Result<u32, ErrRecorded> {
+        if !crate::lexer::is_valid_module_path(name) {
+            return Err(self.pool.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("invalid module path '{name}'"),
+            ));
+        }
+        if crate::lexer::is_builtin_module_path(name) {
+            return Err(self.pool.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("cannot load module with reserved 'rin:' prefix '{name}'"),
+            ));
+        }
         if self.modules.get_val(name).is_some() {
             return Err(self.pool.core.err_fmt(
                 "expr.module",
                 ErrorKind::Runtime,
                 Span::default(),
                 format_args!("module '{name}' is already loaded"),
-            ));
-        }
-        if let Some(sym_id) = self.syms.get(name)
-            && (sym_id < STATIC_SYM_COUNT || self.globals.get(sym_id).is_some())
-        {
-            return Err(self.pool.core.err_fmt(
-                "expr.module",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("module name '{name}' conflicts with existing binding"),
             ));
         }
         let mod_id = match self.modules.ensure_module(&mut self.pool, name) {
@@ -82,144 +96,36 @@ impl EnvState<'_> {
             }
         };
         self.modules.clear_env(mod_id, &mut self.pool);
-        let (v, export_filter) = {
+        let run_res = {
             let mut runner = self.runner(Some(mod_id), false);
             match runner.run_top_chunk(&chunk) {
                 Ok(v) => {
                     runner.pool.release_val(v);
-                    (Ok(()), runner.export_list.take())
+                    Ok(())
                 }
-                Err(e) => (Err(e), None),
+                Err(e) => Err(e),
             }
         };
-        if let Err(e) = v {
+        if let Err(e) = run_res {
             self.type_env.rollback(type_snap);
             self.pool.work.rewind(&mut self.pool.core, mark);
             self.modules.clear_env(mod_id, &mut self.pool);
             self.pool.core.error.resolve_module(Some(name));
             return Err(e);
         }
-        // `export_filter` は `WorkArena` 上にあるため、exports 構築が終わってから巻き戻す。
-        let mut raw_exports: RawVec<(RawStr, RVal)> = RawVec::new();
-        match export_filter {
-            Some(names) => {
-                for &sym_raw in names.as_slice() {
-                    let sym = sym_raw.as_str();
-                    let Some(val) = self
-                        .syms
-                        .get(sym)
-                        .and_then(|id| self.modules.env(mod_id).get(id))
-                    else {
-                        // `defschema` の型名エクスポートは実行時値を持たないためスキップする。
-                        let is_exported_type =
-                            self.type_env.lookup_module(name).is_some_and(|(_, menv)| {
-                                menv.exports_types
-                                    .get_by(fnv1a_bytes(sym.as_bytes()), |k| k.as_str() == sym)
-                                    .is_some()
-                            });
-                        if is_exported_type {
-                            continue;
-                        }
-                        let mut sym_buf = crate::error::InlineBuf::<256>::new();
-                        sym_buf.push_str(sym);
-                        self.type_env.rollback(type_snap);
-                        self.pool.work.rewind(&mut self.pool.core, mark);
-                        self.modules.clear_env(mod_id, &mut self.pool);
-                        return Err(self.pool.core.err_fmt(
-                            "expr.module",
-                            ErrorKind::Runtime,
-                            Span::default(),
-                            format_args!(
-                                "module '{name}' cannot export unknown symbol '{}'",
-                                sym_buf.as_str()
-                            ),
-                        ));
-                    };
-                    if raw_exports
-                        .push_work(&mut self.pool.work, &mut self.pool.core, (sym_raw, val))
-                        .is_none()
-                    {
-                        self.pool.work.rewind(&mut self.pool.core, mark);
-                        self.modules.clear_env(mod_id, &mut self.pool);
-                        let e = self.pool.core.err_str(
-                            "eval.limits",
-                            ErrorKind::TooMuchMemory,
-                            Span::default(),
-                            "memory limit exceeded",
-                        );
-                        self.pool.core.error.resolve_module(Some(name));
-                        return Err(e);
-                    }
-                }
-            }
-            None => {
-                let mut defined: RawVec<(u32, RVal)> = RawVec::new();
-                let mut ok = true;
-                for (id, val) in self.modules.env(mod_id).iter_defined() {
-                    if defined
-                        .push_work(&mut self.pool.work, &mut self.pool.core, (id, val))
-                        .is_none()
-                    {
-                        ok = false;
-                        break;
-                    }
-                }
-                if !ok {
-                    self.pool.work.rewind(&mut self.pool.core, mark);
-                    self.modules.clear_env(mod_id, &mut self.pool);
-                    let e = self.pool.core.err_str(
-                        "eval.limits",
-                        ErrorKind::TooMuchMemory,
-                        Span::default(),
-                        "memory limit exceeded",
-                    );
-                    self.pool.core.error.resolve_module(Some(name));
-                    return Err(e);
-                }
-                for &(id, val) in defined.as_slice() {
-                    let is_module = matches!(val, RVal::Obj(oid) if matches!(self.pool.get(oid), Obj::Module { .. }));
-                    if !is_module {
-                        let Some(sym_name) = self.syms.name(id) else {
-                            continue;
-                        };
-                        let Some(raw) =
-                            RawStr::from_work(&mut self.pool.work, &mut self.pool.core, sym_name)
-                        else {
-                            self.pool.work.rewind(&mut self.pool.core, mark);
-                            self.modules.clear_env(mod_id, &mut self.pool);
-                            let e = self.pool.core.err_str(
-                                "eval.limits",
-                                ErrorKind::TooMuchMemory,
-                                Span::default(),
-                                "memory limit exceeded",
-                            );
-                            self.pool.core.error.resolve_module(Some(name));
-                            return Err(e);
-                        };
-                        if raw_exports
-                            .push_work(&mut self.pool.work, &mut self.pool.core, (raw, val))
-                            .is_none()
-                        {
-                            self.pool.work.rewind(&mut self.pool.core, mark);
-                            self.modules.clear_env(mod_id, &mut self.pool);
-                            let e = self.pool.core.err_str(
-                                "eval.limits",
-                                ErrorKind::TooMuchMemory,
-                                Span::default(),
-                                "memory limit exceeded",
-                            );
-                            self.pool.core.error.resolve_module(Some(name));
-                            return Err(e);
-                        }
-                    }
-                }
-            }
-        }
+        // `TypeEnv` が確定済みのソート済み公開値一覧（自モジュール定義のみ・再公開なし）から
+        // ランタイムの `Obj::Module` 公開表を構築する。
+        let export_count = self
+            .type_env
+            .lookup_module(name)
+            .map_or(0, |(_, menv)| menv.export_val_names.len());
         let mut export_pairs: RawVec<(&str, RVal)> = RawVec::new();
-        if export_pairs
-            .reserve_work(&mut self.pool.work, &mut self.pool.core, raw_exports.len())
-            .is_none()
+        if export_count > 0
+            && export_pairs
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, export_count)
+                .is_none()
         {
+            self.type_env.rollback(type_snap);
             self.pool.work.rewind(&mut self.pool.core, mark);
             self.modules.clear_env(mod_id, &mut self.pool);
             let e = self.pool.core.err_str(
@@ -231,43 +137,27 @@ impl EnvState<'_> {
             self.pool.core.error.resolve_module(Some(name));
             return Err(e);
         }
-        for (k, v) in raw_exports.as_slice() {
-            let _ =
-                export_pairs.push_work(&mut self.pool.work, &mut self.pool.core, (k.as_str(), *v));
-        }
-        if sort_field_pairs_work(
-            export_pairs.as_mut_slice(),
-            &mut self.pool.work,
-            &mut self.pool.core,
-        )
-        .is_none()
-        {
-            self.pool.work.rewind(&mut self.pool.core, mark);
-            self.modules.clear_env(mod_id, &mut self.pool);
-            let e = self.pool.core.err_str(
-                "eval.limits",
-                ErrorKind::TooMuchMemory,
-                Span::default(),
-                "memory limit exceeded",
-            );
-            self.pool.core.error.resolve_module(Some(name));
-            return Err(e);
-        }
-        // ソート済みの公開一覧から重複を 1 パスで除去し、各公開要素につき参照を 1 つだけ保持する。
-        let mut unique_len = 0usize;
-        {
-            let slice = export_pairs.as_mut_slice();
-            for i in 0..slice.len() {
-                let (k, v) = slice[i];
-                if unique_len > 0 && slice[unique_len - 1].0 == k {
-                    slice[unique_len - 1].1 = v;
-                } else {
-                    slice[unique_len] = (k, v);
-                    unique_len += 1;
-                }
+        for i in 0..export_count {
+            let sym_name = self
+                .type_env
+                .lookup_module(name)
+                .expect("module committed")
+                .1
+                .export_val_names
+                .as_slice()[i]
+                .as_str();
+            if let Some(val) = self
+                .syms
+                .get(sym_name)
+                .and_then(|id| self.modules.env(mod_id).get(id))
+            {
+                let _ = export_pairs.push_work(
+                    &mut self.pool.work,
+                    &mut self.pool.core,
+                    (sym_name, val),
+                );
             }
         }
-        export_pairs.truncate(unique_len);
         for &(_, v) in export_pairs.as_slice() {
             self.pool.retain_val(v);
         }
@@ -278,6 +168,7 @@ impl EnvState<'_> {
         let mod_obj_id = match mod_obj_res {
             Ok(id) => id,
             Err(e) => {
+                self.type_env.rollback(type_snap);
                 self.modules.clear_env(mod_id, &mut self.pool);
                 self.pool.core.error.resolve_module(Some(name));
                 return Err(e);
@@ -285,6 +176,915 @@ impl EnvState<'_> {
         };
         if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
             self.pool.release_val(prev);
+        }
+        Ok(mod_id)
+    }
+
+    /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（所有エラー返却）。
+    #[cfg(feature = "std-value")]
+    pub(super) fn load_modules(&mut self, modules: &[(&str, &str)]) -> Result<(), Error> {
+        self.load_modules_inner(modules)
+            .map_err(|_| self.pool.core.error.to_owned_error())
+    }
+
+    /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（システムヒープ不使用）。
+    pub(super) fn load_modules_inner(
+        &mut self,
+        modules: &[(&str, &str)],
+    ) -> Result<(), ErrRecorded> {
+        if modules.is_empty() {
+            return Ok(());
+        }
+        let outer_mark = self.pool.work.mark(&self.pool.core);
+        let res = self.load_modules_work(modules);
+        self.pool.work.rewind(&mut self.pool.core, outer_mark);
+        res
+    }
+
+    fn load_modules_work(&mut self, modules: &[(&str, &str)]) -> Result<(), ErrRecorded> {
+        use crate::ast::{ExprKind, ImportExpr, ImportKind};
+
+        #[derive(Clone, Copy)]
+        struct PreModInfo {
+            imports: RawVec<(ImportExpr, Span)>,
+            def_vals: RawVec<(RawStr, Span, bool)>,
+            def_types: RawVec<(RawStr, Span)>,
+            exp_vals: RawVec<RawStr>,
+            exp_types: RawVec<RawStr>,
+        }
+
+        let n = modules.len();
+        let mut name_to_idx: RawMap<RawStr, usize> = RawMap::new();
+        let mut infos: RawVec<PreModInfo> = RawVec::new();
+        let mut sorted_indices: RawVec<usize> = RawVec::new();
+        if infos
+            .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+            .is_none()
+            || sorted_indices
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+                .is_none()
+        {
+            return Err(self.pool.core.err_oom(Span::default()));
+        }
+
+        // 1. 全入力のパス検証・重複検査・登録済み衝突・全ソース構文解析・先頭 import 検査・宣言先読み
+        for (i, &(name, source)) in modules.iter().enumerate() {
+            if !crate::lexer::is_valid_module_path(name) {
+                return Err(self.pool.core.err_fmt(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("invalid module path '{name}'"),
+                ));
+            }
+            if crate::lexer::is_builtin_module_path(name) {
+                return Err(self.pool.core.err_fmt(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("cannot load module with reserved 'rin:' prefix '{name}'"),
+                ));
+            }
+            if self.modules.get_val(name).is_some() {
+                return Err(self.pool.core.err_fmt(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("module '{name}' is already loaded"),
+                ));
+            }
+            let h = fnv1a_bytes(name.as_bytes());
+            if name_to_idx.get_by(h, |k| k.as_str() == name).is_some() {
+                return Err(self.pool.core.err_fmt(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("duplicate module '{name}'"),
+                ));
+            }
+            let Some(raw_name) = RawStr::from_work(&mut self.pool.work, &mut self.pool.core, name)
+            else {
+                return Err(self.pool.core.err_oom(Span::default()));
+            };
+            if name_to_idx
+                .insert_work(
+                    &mut self.pool.work,
+                    &mut self.pool.core,
+                    h,
+                    raw_name,
+                    i,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+            {
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let _ = sorted_indices.push_work(&mut self.pool.work, &mut self.pool.core, i);
+
+            let exprs =
+                match parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false) {
+                    Ok(e) => e,
+                    Err(e) => {
+                        self.pool.core.error.resolve_module(Some(name));
+                        return Err(e);
+                    }
+                };
+            let mut imports: RawVec<(ImportExpr, Span)> = RawVec::new();
+            let mut def_vals: RawVec<(RawStr, Span, bool)> = RawVec::new();
+            let mut def_types: RawVec<(RawStr, Span)> = RawVec::new();
+            let mut explicit_exports: RawVec<(RawStr, Span)> = RawVec::new();
+            let mut has_export = false;
+            let mut seen_non_import = false;
+
+            for expr in exprs.as_slice() {
+                match expr.kind {
+                    ExprKind::Import(imp) => {
+                        if seen_non_import {
+                            let e = self.pool.core.err_str(
+                                "expr.module",
+                                ErrorKind::Parse,
+                                expr.span,
+                                "import declarations must appear at the top of the file",
+                            );
+                            self.pool.core.error.resolve_module(Some(name));
+                            return Err(e);
+                        }
+                        if imports
+                            .push_work(
+                                &mut self.pool.work,
+                                &mut self.pool.core,
+                                (*imp.as_ref(), expr.span),
+                            )
+                            .is_none()
+                        {
+                            self.pool.core.error.resolve_module(Some(name));
+                            return Err(self.pool.core.err_oom(expr.span));
+                        }
+                    }
+                    ExprKind::Def(d) => {
+                        seen_non_import = true;
+                        if def_vals
+                            .push_work(
+                                &mut self.pool.work,
+                                &mut self.pool.core,
+                                (d.as_ref().name, expr.span, false),
+                            )
+                            .is_none()
+                        {
+                            self.pool.core.error.resolve_module(Some(name));
+                            return Err(self.pool.core.err_oom(expr.span));
+                        }
+                    }
+                    ExprKind::Defn(d) => {
+                        seen_non_import = true;
+                        if def_vals
+                            .push_work(
+                                &mut self.pool.work,
+                                &mut self.pool.core,
+                                (d.as_ref().name, expr.span, true),
+                            )
+                            .is_none()
+                        {
+                            self.pool.core.error.resolve_module(Some(name));
+                            return Err(self.pool.core.err_oom(expr.span));
+                        }
+                    }
+                    ExprKind::DefSchema(ds) => {
+                        seen_non_import = true;
+                        if def_types
+                            .push_work(
+                                &mut self.pool.work,
+                                &mut self.pool.core,
+                                (ds.as_ref().name, expr.span),
+                            )
+                            .is_none()
+                        {
+                            self.pool.core.error.resolve_module(Some(name));
+                            return Err(self.pool.core.err_oom(expr.span));
+                        }
+                    }
+                    ExprKind::Export { names } => {
+                        seen_non_import = true;
+                        has_export = true;
+                        for &en in names.as_slice() {
+                            if explicit_exports
+                                .push_work(
+                                    &mut self.pool.work,
+                                    &mut self.pool.core,
+                                    (en, expr.span),
+                                )
+                                .is_none()
+                            {
+                                self.pool.core.error.resolve_module(Some(name));
+                                return Err(self.pool.core.err_oom(expr.span));
+                            }
+                        }
+                    }
+                    _ => {
+                        seen_non_import = true;
+                    }
+                }
+            }
+
+            // 明示 export 名が自モジュール内の宣言に存在するか先読み検査
+            for &(en, espan) in explicit_exports.as_slice() {
+                let in_val = def_vals
+                    .as_slice()
+                    .iter()
+                    .any(|(d, _, _)| d.as_str() == en.as_str());
+                let in_ty = def_types
+                    .as_slice()
+                    .iter()
+                    .any(|(t, _)| t.as_str() == en.as_str());
+                if !in_val && !in_ty {
+                    let e = self.pool.core.err_str(
+                        "expr.module",
+                        ErrorKind::Type,
+                        espan,
+                        "exported name is not defined",
+                    );
+                    self.pool.core.error.resolve_module(Some(name));
+                    return Err(e);
+                }
+            }
+
+            let mut exp_vals: RawVec<RawStr> = RawVec::new();
+            let mut exp_types: RawVec<RawStr> = RawVec::new();
+            for &(vn, _, _) in def_vals.as_slice() {
+                let exported = !has_export
+                    || explicit_exports
+                        .as_slice()
+                        .iter()
+                        .any(|(e, _)| e.as_str() == vn.as_str());
+                if exported
+                    && !exp_vals
+                        .as_slice()
+                        .iter()
+                        .any(|x| x.as_str() == vn.as_str())
+                    && exp_vals
+                        .push_work(&mut self.pool.work, &mut self.pool.core, vn)
+                        .is_none()
+                {
+                    self.pool.core.error.resolve_module(Some(name));
+                    return Err(self.pool.core.err_oom(Span::default()));
+                }
+            }
+            for &(tn, _) in def_types.as_slice() {
+                let exported = !has_export
+                    || explicit_exports
+                        .as_slice()
+                        .iter()
+                        .any(|(e, _)| e.as_str() == tn.as_str());
+                if exported
+                    && !exp_types
+                        .as_slice()
+                        .iter()
+                        .any(|x| x.as_str() == tn.as_str())
+                    && exp_types
+                        .push_work(&mut self.pool.work, &mut self.pool.core, tn)
+                        .is_none()
+                {
+                    self.pool.core.error.resolve_module(Some(name));
+                    return Err(self.pool.core.err_oom(Span::default()));
+                }
+            }
+
+            let _ = infos.push_work(
+                &mut self.pool.work,
+                &mut self.pool.core,
+                PreModInfo {
+                    imports,
+                    def_vals,
+                    def_types,
+                    exp_vals,
+                    exp_types,
+                },
+            );
+        }
+
+        // 完全パスの ASCII 辞書順でインデックスをソート
+        sorted_indices
+            .as_mut_slice()
+            .sort_unstable_by(|&a, &b| modules[a].0.as_bytes().cmp(modules[b].0.as_bytes()));
+
+        // 2. 依存先の存在と未知の rin: 組み込みモジュール検査（辞書順で決定的に検査）
+        for &idx in sorted_indices.as_slice() {
+            let mname = modules[idx].0;
+            for &(imp, _) in infos.as_slice()[idx].imports.as_slice() {
+                let dep = imp.path.as_str();
+                if crate::lexer::is_builtin_module_path(dep) {
+                    if self.modules.get_val(dep).is_none() {
+                        let e = self.pool.core.err_fmt(
+                            "expr.module",
+                            ErrorKind::Runtime,
+                            imp.path_span,
+                            format_args!("unknown builtin module '{dep}'"),
+                        );
+                        self.pool.core.error.resolve_module(Some(mname));
+                        return Err(e);
+                    }
+                    continue;
+                }
+                let dh = fnv1a_bytes(dep.as_bytes());
+                let in_batch = name_to_idx.get_by(dh, |k| k.as_str() == dep).is_some();
+                let in_loaded = self.modules.get_val(dep).is_some();
+                if !in_batch && !in_loaded {
+                    let out = self.pool.core.error.begin_msg(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        imp.path_span,
+                    );
+                    let _ = std::fmt::Write::write_fmt(out, format_args!("unknown module '{dep}'"));
+                    write_suggest(
+                        out,
+                        dep,
+                        modules
+                            .iter()
+                            .map(|(k, _)| *k)
+                            .chain(self.modules.loaded_names()),
+                    );
+                    self.pool.core.error.resolve_module(Some(mname));
+                    return Err(ErrRecorded);
+                }
+            }
+        }
+
+        // 3. 決定的なトポロジカルソート（依存解決済み候補から完全パス ASCII 辞書順で最小を選択）+ 循環検出
+        let mut done: RawVec<bool> = RawVec::new();
+        let mut order: RawVec<usize> = RawVec::new();
+        if done
+            .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+            .is_none()
+            || order
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+                .is_none()
+        {
+            return Err(self.pool.core.err_oom(Span::default()));
+        }
+        for _ in 0..n {
+            let _ = done.push_work(&mut self.pool.work, &mut self.pool.core, false);
+        }
+        for _ in 0..n {
+            let mut picked = None;
+            for &idx in sorted_indices.as_slice() {
+                if done.as_slice()[idx] {
+                    continue;
+                }
+                let ready = infos.as_slice()[idx]
+                    .imports
+                    .as_slice()
+                    .iter()
+                    .all(|&(imp, _)| {
+                        let dep = imp.path.as_str();
+                        let dh = fnv1a_bytes(dep.as_bytes());
+                        match name_to_idx.get_by(dh, |k| k.as_str() == dep) {
+                            Some(dep_idx) => done.as_slice()[dep_idx],
+                            None => true,
+                        }
+                    });
+                if ready {
+                    picked = Some(idx);
+                    break;
+                }
+            }
+            if let Some(idx) = picked {
+                done.as_mut_slice()[idx] = true;
+                let _ = order.push_work(&mut self.pool.work, &mut self.pool.core, idx);
+            } else {
+                // 循環を辞書順最小の未完了ノードから辿って経路を報告する
+                let mut cur = *sorted_indices
+                    .as_slice()
+                    .iter()
+                    .find(|&&idx| !done.as_slice()[idx])
+                    .unwrap();
+                let mut trail: RawVec<(usize, Span)> = RawVec::new();
+                let cycle_start_pos = loop {
+                    let mut next_edge = None;
+                    for &(imp, _) in infos.as_slice()[cur].imports.as_slice() {
+                        let dep = imp.path.as_str();
+                        let dh = fnv1a_bytes(dep.as_bytes());
+                        if let Some(dep_idx) = name_to_idx.get_by(dh, |k| k.as_str() == dep)
+                            && !done.as_slice()[dep_idx]
+                        {
+                            next_edge = Some((dep_idx, imp.path_span));
+                            break;
+                        }
+                    }
+                    let (next_idx, edge_span) = next_edge.unwrap();
+                    if let Some(pos) = trail.as_slice().iter().position(|&(node, _)| node == cur) {
+                        break pos;
+                    }
+                    if trail
+                        .push_work(&mut self.pool.work, &mut self.pool.core, (cur, edge_span))
+                        .is_none()
+                    {
+                        return Err(self.pool.core.err_oom(edge_span));
+                    }
+                    cur = next_idx;
+                };
+                let (cyc_mod, cyc_span) = trail.as_slice()[cycle_start_pos];
+                let out =
+                    self.pool
+                        .core
+                        .error
+                        .begin_msg("expr.module", ErrorKind::Runtime, cyc_span);
+                let _ = std::fmt::Write::write_str(out, "cyclic module imports: ");
+                for &(node, _) in &trail.as_slice()[cycle_start_pos..] {
+                    let _ =
+                        std::fmt::Write::write_fmt(out, format_args!("{} -> ", modules[node].0));
+                }
+                let _ = std::fmt::Write::write_str(out, modules[cyc_mod].0);
+                self.pool
+                    .core
+                    .error
+                    .resolve_module(Some(modules[cyc_mod].0));
+                return Err(ErrRecorded);
+            }
+        }
+
+        // 4. 本体実行前の衝突・列挙名不足検査（トポロジカル順）
+        for &idx in order.as_slice() {
+            let mname = modules[idx].0;
+            let info = infos.as_slice()[idx];
+            let check_mark = self.pool.work.mark(&self.pool.core);
+            let mut aliases: RawMap<RawStr, (RawStr, Span)> = RawMap::new();
+            let mut imp_vals: RawMap<RawStr, (RawStr, Span)> = RawMap::new();
+            let mut imp_types: RawMap<RawStr, (RawStr, Span)> = RawMap::new();
+
+            let check_res: Result<(), ErrRecorded> = (|| {
+                for &(imp, ispan) in info.imports.as_slice() {
+                    let dep_path = imp.path;
+                    let dep_str = dep_path.as_str();
+                    let dh = fnv1a_bytes(dep_str.as_bytes());
+                    let batch_dep = name_to_idx.get_by(dh, |k| k.as_str() == dep_str);
+                    match imp.kind {
+                        ImportKind::Tail { alias } => {
+                            let aname = alias.as_str();
+                            let ah = fnv1a_bytes(aname.as_bytes());
+                            if crate::bytecode::static_sym_id(aname).is_some() {
+                                return Err(self.pool.core.err_fmt(
+                                    "expr.module",
+                                    ErrorKind::Runtime,
+                                    ispan,
+                                    format_args!(
+                                        "cannot import module as '{aname}': conflicts with builtin"
+                                    ),
+                                ));
+                            }
+                            if let Some((prev_path, prev_sp)) =
+                                aliases.get_by(ah, |k| k.as_str() == aname)
+                            {
+                                if prev_path.as_str() != dep_str {
+                                    return Err(self.pool.core.err_fmt(
+                                        "expr.module",
+                                        ErrorKind::Runtime,
+                                        ispan,
+                                        format_args!(
+                                            "import alias '{aname}' for '{dep_str}' conflicts with '{}' imported at {}:{}",
+                                            prev_path.as_str(),
+                                            prev_sp.line,
+                                            prev_sp.col
+                                        ),
+                                    ));
+                                }
+                            } else if let Some((prev_path, prev_sp)) =
+                                imp_vals.get_by(ah, |k| k.as_str() == aname)
+                            {
+                                return Err(self.pool.core.err_fmt(
+                                    "expr.module",
+                                    ErrorKind::Runtime,
+                                    ispan,
+                                    format_args!(
+                                        "import alias '{aname}' conflicts with symbol imported from '{}' at {}:{}",
+                                        prev_path.as_str(),
+                                        prev_sp.line,
+                                        prev_sp.col
+                                    ),
+                                ));
+                            } else if aliases
+                                .insert_work(
+                                    &mut self.pool.work,
+                                    &mut self.pool.core,
+                                    ah,
+                                    alias,
+                                    (dep_path, ispan),
+                                    |a, b| a.as_str() == b.as_str(),
+                                )
+                                .is_none()
+                            {
+                                return Err(self.pool.core.err_oom(ispan));
+                            }
+                        }
+                        ImportKind::Alias { alias, alias_span } => {
+                            let aname = alias.as_str();
+                            let ah = fnv1a_bytes(aname.as_bytes());
+                            if crate::bytecode::static_sym_id(aname).is_some() {
+                                return Err(self.pool.core.err_fmt(
+                                    "expr.module",
+                                    ErrorKind::Runtime,
+                                    alias_span,
+                                    format_args!(
+                                        "cannot import module as '{aname}': conflicts with builtin"
+                                    ),
+                                ));
+                            }
+                            if let Some((prev_path, prev_sp)) =
+                                aliases.get_by(ah, |k| k.as_str() == aname)
+                            {
+                                if prev_path.as_str() != dep_str {
+                                    return Err(self.pool.core.err_fmt(
+                                        "expr.module",
+                                        ErrorKind::Runtime,
+                                        alias_span,
+                                        format_args!(
+                                            "import alias '{aname}' for '{dep_str}' conflicts with '{}' imported at {}:{}",
+                                            prev_path.as_str(),
+                                            prev_sp.line,
+                                            prev_sp.col
+                                        ),
+                                    ));
+                                }
+                            } else if let Some((prev_path, prev_sp)) =
+                                imp_vals.get_by(ah, |k| k.as_str() == aname)
+                            {
+                                return Err(self.pool.core.err_fmt(
+                                    "expr.module",
+                                    ErrorKind::Runtime,
+                                    alias_span,
+                                    format_args!(
+                                        "import alias '{aname}' conflicts with symbol imported from '{}' at {}:{}",
+                                        prev_path.as_str(),
+                                        prev_sp.line,
+                                        prev_sp.col
+                                    ),
+                                ));
+                            } else if aliases
+                                .insert_work(
+                                    &mut self.pool.work,
+                                    &mut self.pool.core,
+                                    ah,
+                                    alias,
+                                    (dep_path, alias_span),
+                                    |a, b| a.as_str() == b.as_str(),
+                                )
+                                .is_none()
+                            {
+                                return Err(self.pool.core.err_oom(alias_span));
+                            }
+                        }
+                        ImportKind::Names(names) => {
+                            for &item in names.as_slice() {
+                                let sname = item.name.as_str();
+                                let sh = fnv1a_bytes(sname.as_bytes());
+                                let (has_val, has_ty) = if let Some(didx) = batch_dep {
+                                    let dinfo = infos.as_slice()[didx];
+                                    (
+                                        dinfo
+                                            .exp_vals
+                                            .as_slice()
+                                            .iter()
+                                            .any(|v| v.as_str() == sname),
+                                        dinfo
+                                            .exp_types
+                                            .as_slice()
+                                            .iter()
+                                            .any(|t| t.as_str() == sname),
+                                    )
+                                } else {
+                                    let (_, menv) =
+                                        self.type_env.lookup_module(dep_str).expect("loaded");
+                                    (
+                                        menv.exports_vals
+                                            .get_by(sh, |k| k.as_str() == sname)
+                                            .is_some(),
+                                        menv.exports_types
+                                            .get_by(sh, |k| k.as_str() == sname)
+                                            .is_some(),
+                                    )
+                                };
+                                if !has_val && !has_ty {
+                                    return Err(self.pool.core.err_fmt(
+                                        "expr.module",
+                                        ErrorKind::Type,
+                                        item.span,
+                                        format_args!(
+                                            "module '{dep_str}' does not export '{sname}'"
+                                        ),
+                                    ));
+                                }
+                                if has_val {
+                                    if crate::bytecode::static_sym_id(sname).is_some() {
+                                        return Err(self.pool.core.err_fmt(
+                                            "expr.module",
+                                            ErrorKind::Runtime,
+                                            item.span,
+                                            format_args!(
+                                                "cannot import '{sname}': conflicts with builtin"
+                                            ),
+                                        ));
+                                    }
+                                    if let Some((prev_path, prev_sp)) =
+                                        aliases.get_by(sh, |k| k.as_str() == sname)
+                                    {
+                                        return Err(self.pool.core.err_fmt(
+                                            "expr.module",
+                                            ErrorKind::Runtime,
+                                            item.span,
+                                            format_args!(
+                                                "imported symbol '{sname}' conflicts with module alias '{sname}' for '{}' imported at {}:{}",
+                                                prev_path.as_str(),
+                                                prev_sp.line,
+                                                prev_sp.col
+                                            ),
+                                        ));
+                                    }
+                                    if let Some((prev_path, prev_sp)) =
+                                        imp_vals.get_by(sh, |k| k.as_str() == sname)
+                                    {
+                                        if prev_path.as_str() != dep_str {
+                                            return Err(self.pool.core.err_fmt(
+                                                "expr.module",
+                                                ErrorKind::Runtime,
+                                                item.span,
+                                                format_args!(
+                                                    "imported symbol '{sname}' from '{dep_str}' conflicts with '{sname}' imported from '{}' at {}:{}",
+                                                    prev_path.as_str(),
+                                                    prev_sp.line,
+                                                    prev_sp.col
+                                                ),
+                                            ));
+                                        }
+                                    } else if imp_vals
+                                        .insert_work(
+                                            &mut self.pool.work,
+                                            &mut self.pool.core,
+                                            sh,
+                                            item.name,
+                                            (dep_path, item.span),
+                                            |a, b| a.as_str() == b.as_str(),
+                                        )
+                                        .is_none()
+                                    {
+                                        return Err(self.pool.core.err_oom(item.span));
+                                    }
+                                }
+                                if has_ty {
+                                    if let Some((prev_path, prev_sp)) =
+                                        imp_types.get_by(sh, |k| k.as_str() == sname)
+                                    {
+                                        if prev_path.as_str() != dep_str {
+                                            return Err(self.pool.core.err_fmt(
+                                                "expr.module",
+                                                ErrorKind::Runtime,
+                                                item.span,
+                                                format_args!(
+                                                    "imported type '{sname}' from '{dep_str}' conflicts with '{sname}' imported from '{}' at {}:{}",
+                                                    prev_path.as_str(),
+                                                    prev_sp.line,
+                                                    prev_sp.col
+                                                ),
+                                            ));
+                                        }
+                                    } else if imp_types
+                                        .insert_work(
+                                            &mut self.pool.work,
+                                            &mut self.pool.core,
+                                            sh,
+                                            item.name,
+                                            (dep_path, item.span),
+                                            |a, b| a.as_str() == b.as_str(),
+                                        )
+                                        .is_none()
+                                    {
+                                        return Err(self.pool.core.err_oom(item.span));
+                                    }
+                                }
+                            }
+                        }
+                        ImportKind::Glob => {
+                            let val_slice: &[RawStr] = if let Some(didx) = batch_dep {
+                                infos.as_slice()[didx].exp_vals.as_slice()
+                            } else {
+                                self.type_env
+                                    .lookup_module(dep_str)
+                                    .expect("loaded")
+                                    .1
+                                    .export_val_names
+                                    .as_slice()
+                            };
+                            let ty_slice: &[RawStr] = if let Some(didx) = batch_dep {
+                                infos.as_slice()[didx].exp_types.as_slice()
+                            } else {
+                                self.type_env
+                                    .lookup_module(dep_str)
+                                    .expect("loaded")
+                                    .1
+                                    .export_type_names
+                                    .as_slice()
+                            };
+                            // 借用回避のためスライス長で走査する
+                            let vlen = val_slice.len();
+                            let tlen = ty_slice.len();
+                            for vi in 0..vlen {
+                                let vraw = if let Some(didx) = batch_dep {
+                                    infos.as_slice()[didx].exp_vals.as_slice()[vi]
+                                } else {
+                                    self.type_env
+                                        .lookup_module(dep_str)
+                                        .expect("loaded")
+                                        .1
+                                        .export_val_names
+                                        .as_slice()[vi]
+                                };
+                                let sname = vraw.as_str();
+                                let sh = fnv1a_bytes(sname.as_bytes());
+                                if crate::bytecode::static_sym_id(sname).is_some() {
+                                    return Err(self.pool.core.err_fmt(
+                                        "expr.module",
+                                        ErrorKind::Runtime,
+                                        ispan,
+                                        format_args!(
+                                            "cannot import '{sname}': conflicts with builtin"
+                                        ),
+                                    ));
+                                }
+                                if let Some((prev_path, prev_sp)) =
+                                    aliases.get_by(sh, |k| k.as_str() == sname)
+                                {
+                                    return Err(self.pool.core.err_fmt(
+                                        "expr.module",
+                                        ErrorKind::Runtime,
+                                        ispan,
+                                        format_args!(
+                                            "imported symbol '{sname}' conflicts with module alias '{sname}' for '{}' imported at {}:{}",
+                                            prev_path.as_str(),
+                                            prev_sp.line,
+                                            prev_sp.col
+                                        ),
+                                    ));
+                                }
+                                if let Some((prev_path, prev_sp)) =
+                                    imp_vals.get_by(sh, |k| k.as_str() == sname)
+                                {
+                                    if prev_path.as_str() != dep_str {
+                                        return Err(self.pool.core.err_fmt(
+                                            "expr.module",
+                                            ErrorKind::Runtime,
+                                            ispan,
+                                            format_args!(
+                                                "imported symbol '{sname}' from '{dep_str}' conflicts with '{sname}' imported from '{}' at {}:{}",
+                                                prev_path.as_str(),
+                                                prev_sp.line,
+                                                prev_sp.col
+                                            ),
+                                        ));
+                                    }
+                                } else if imp_vals
+                                    .insert_work(
+                                        &mut self.pool.work,
+                                        &mut self.pool.core,
+                                        sh,
+                                        vraw,
+                                        (dep_path, ispan),
+                                        |a, b| a.as_str() == b.as_str(),
+                                    )
+                                    .is_none()
+                                {
+                                    return Err(self.pool.core.err_oom(ispan));
+                                }
+                            }
+                            for ti in 0..tlen {
+                                let traw = if let Some(didx) = batch_dep {
+                                    infos.as_slice()[didx].exp_types.as_slice()[ti]
+                                } else {
+                                    self.type_env
+                                        .lookup_module(dep_str)
+                                        .expect("loaded")
+                                        .1
+                                        .export_type_names
+                                        .as_slice()[ti]
+                                };
+                                let sname = traw.as_str();
+                                let sh = fnv1a_bytes(sname.as_bytes());
+                                if let Some((prev_path, prev_sp)) =
+                                    imp_types.get_by(sh, |k| k.as_str() == sname)
+                                {
+                                    if prev_path.as_str() != dep_str {
+                                        return Err(self.pool.core.err_fmt(
+                                            "expr.module",
+                                            ErrorKind::Runtime,
+                                            ispan,
+                                            format_args!(
+                                                "imported type '{sname}' from '{dep_str}' conflicts with '{sname}' imported from '{}' at {}:{}",
+                                                prev_path.as_str(),
+                                                prev_sp.line,
+                                                prev_sp.col
+                                            ),
+                                        ));
+                                    }
+                                } else if imp_types
+                                    .insert_work(
+                                        &mut self.pool.work,
+                                        &mut self.pool.core,
+                                        sh,
+                                        traw,
+                                        (dep_path, ispan),
+                                        |a, b| a.as_str() == b.as_str(),
+                                    )
+                                    .is_none()
+                                {
+                                    return Err(self.pool.core.err_oom(ispan));
+                                }
+                            }
+                        }
+                    }
+                }
+                // 自モジュールの def / defn / defschema と import の衝突を事前検査
+                for &(vraw, vspan, is_defn) in info.def_vals.as_slice() {
+                    let sname = vraw.as_str();
+                    let sh = fnv1a_bytes(sname.as_bytes());
+                    let rule = if is_defn { "expr.defn" } else { "expr.def" };
+                    if let Some((prev_path, prev_sp)) = aliases.get_by(sh, |k| k.as_str() == sname)
+                    {
+                        return Err(self.pool.core.err_fmt(
+                            rule,
+                            ErrorKind::Runtime,
+                            vspan,
+                            format_args!(
+                                "'{sname}' conflicts with module alias for '{}' imported at {}:{}",
+                                prev_path.as_str(),
+                                prev_sp.line,
+                                prev_sp.col
+                            ),
+                        ));
+                    }
+                    if let Some((prev_path, prev_sp)) = imp_vals.get_by(sh, |k| k.as_str() == sname)
+                    {
+                        return Err(self.pool.core.err_fmt(
+                            rule,
+                            ErrorKind::Runtime,
+                            vspan,
+                            format_args!(
+                                "'{sname}' conflicts with symbol imported from '{}' at {}:{}",
+                                prev_path.as_str(),
+                                prev_sp.line,
+                                prev_sp.col
+                            ),
+                        ));
+                    }
+                }
+                for &(traw, tspan) in info.def_types.as_slice() {
+                    let sname = traw.as_str();
+                    let sh = fnv1a_bytes(sname.as_bytes());
+                    if let Some((prev_path, prev_sp)) =
+                        imp_types.get_by(sh, |k| k.as_str() == sname)
+                    {
+                        return Err(self.pool.core.err_fmt(
+                            "type.defschema",
+                            ErrorKind::Type,
+                            tspan,
+                            format_args!(
+                                "type '{sname}' conflicts with imported type from '{}' at {}:{}",
+                                prev_path.as_str(),
+                                prev_sp.line,
+                                prev_sp.col
+                            ),
+                        ));
+                    }
+                }
+                Ok(())
+            })();
+            self.pool.work.rewind(&mut self.pool.core, check_mark);
+            if let Err(e) = check_res {
+                self.pool.core.error.resolve_module(Some(mname));
+                return Err(e);
+            }
+        }
+
+        // 5. 依存順に実行し、途中失敗時は今回追加した全モジュール・型・環境を取り消す
+        let outer_type_snap = self.type_env.snapshot();
+        let mut loaded_ids: RawVec<u32> = RawVec::new();
+        if loaded_ids
+            .reserve_work(&mut self.pool.work, &mut self.pool.core, n)
+            .is_none()
+        {
+            return Err(self.pool.core.err_oom(Span::default()));
+        }
+        for &idx in order.as_slice() {
+            let (mname, msrc) = modules[idx];
+            match self.load_module_inner_with_id(mname, msrc) {
+                Ok(mid) => {
+                    let _ = loaded_ids.push_work(&mut self.pool.work, &mut self.pool.core, mid);
+                }
+                Err(e) => {
+                    self.type_env.rollback(outer_type_snap);
+                    for &mid in loaded_ids.as_slice() {
+                        self.modules.unset_val(mid, &mut self.pool);
+                        self.modules.clear_env(mid, &mut self.pool);
+                    }
+                    return Err(e);
+                }
+            }
         }
         Ok(())
     }

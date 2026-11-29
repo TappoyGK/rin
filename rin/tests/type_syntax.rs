@@ -490,6 +490,7 @@ fn fn_sig_query_and_preresolved_type_handle_rust_and_ffi() {
             .unwrap();
         assert_eq!(sig_c, "((a i64) (b i64)) -> i64");
 
+        assert!(rin_build(r, c"(import m)".as_ptr()).ok);
         assert!(rin_freeze(r));
         let vx = rin_int(r, 3);
         let binding = RinResolvedBinding {

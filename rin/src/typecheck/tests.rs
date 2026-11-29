@@ -423,7 +423,7 @@ fn frozen_env_extra_bindings_and_work_budget_limit() {
 
     let mut h = TestHarness::new(2 * 1024 * 1024);
     h.run(|env, perm, work, core| {
-        // 1. 読み込み段階でモジュールを登録して凍結
+        // 1. 読み込み段階でモジュールを登録・大域 import して凍結
         let m_src = "(defn inc ((x i64)) -> i64 (+ x 1))";
         let m_exprs = parse_program_work(m_src, work, core, false).unwrap();
         check_program_work(
@@ -438,9 +438,19 @@ fn frozen_env_extra_bindings_and_work_budget_limit() {
             },
         )
         .unwrap();
+        let imp_exprs = parse_program_work("(import m)", work, core, false).unwrap();
+        check_program_work(
+            imp_exprs.as_slice(),
+            env,
+            perm,
+            work,
+            core,
+            CheckOptions::default(),
+        )
+        .unwrap();
         perm.freeze();
 
-        // 2. 凍結環境では import なしで m.inc を呼び、extra_bindings を使える
+        // 2. 凍結環境では読み込み段階で大域 import した m.inc を呼び、extra_bindings を使える
         let eval_src = "(m.inc x)";
         let eval_exprs = parse_program_work(eval_src, work, core, false).unwrap();
         check_program_work(

@@ -79,6 +79,30 @@ impl RawStr {
         Some(Self { ptr, len: s.len() })
     }
 
+    /// 2 つの文字列を 1 バイト区切り文字で連結して作業領域へ確保する。
+    pub fn from_work_joined(
+        work: &mut WorkArena,
+        core: &mut AllocCore<'_>,
+        a: &str,
+        sep: u8,
+        b: &str,
+    ) -> Option<Self> {
+        let total = a.len().checked_add(1)?.checked_add(b.len())?;
+        let layout = Layout::from_size_align(total, 1).ok()?;
+        let ptr = work.alloc_raw(core, layout)?;
+        // SAFETY: `total == a.len() + 1 + b.len()` バイト確保済み。
+        unsafe {
+            if !a.is_empty() {
+                std::ptr::copy_nonoverlapping(a.as_ptr(), ptr.as_ptr(), a.len());
+            }
+            ptr.as_ptr().add(a.len()).write(sep);
+            if !b.is_empty() {
+                std::ptr::copy_nonoverlapping(b.as_ptr(), ptr.as_ptr().add(a.len() + 1), b.len());
+            }
+        }
+        Some(Self { ptr, len: total })
+    }
+
     /// NUL 終端バイト付きで作業領域へ確保する（C FFI 向け）。
     pub fn from_work_cstr(work: &mut WorkArena, core: &mut AllocCore<'_>, s: &str) -> Option<Self> {
         let total = s.len().checked_add(1)?;

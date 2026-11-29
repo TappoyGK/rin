@@ -127,8 +127,43 @@ typedef struct RinResolvedBinding {
     const RinValue *value;
 } RinResolvedBinding;
 
+/* rin_load_modules に渡す 1 件のモジュール定義。 */
+typedef struct RinModuleSource {
+    const char *name;
+    const char *source;
+} RinModuleSource;
+
+/* rin_parse_imports の取り込み形態。 */
+typedef enum RinImportKind {
+    RIN_IMPORT_TAIL = 0,
+    RIN_IMPORT_ALIAS = 1,
+    RIN_IMPORT_NAMES = 2,
+    RIN_IMPORT_GLOB = 3
+} RinImportKind;
+
+/* rin_parse_imports の列挙名 1 件（元 source 内のバイト範囲と 1 始まり行・列）。 */
+typedef struct RinImportNameSlice {
+    size_t offset;
+    size_t len;
+    size_t line;
+    size_t col;
+} RinImportNameSlice;
+
+/* rin_parse_imports の 1 件の import 宣言（元 source 内のバイト範囲と 1 始まり行・列）。 */
+typedef struct RinImportSpec {
+    size_t path_offset;
+    size_t path_len;
+    size_t line;
+    size_t col;
+    RinImportKind kind;
+    size_t alias_offset;
+    size_t alias_len;
+    size_t names_start;
+    size_t names_len;
+} RinImportSpec;
+
 /* value は Rin が所有する借用ポインタ。同じ Rin に対する次の評価・呼び出し・解放まで有効。
- * rin_load 成功時と失敗時は NULL。ホスト側で解放してはならない。
+ * rin_load / rin_load_modules 成功時と失敗時は NULL。ホスト側で解放してはならない。
  */
 typedef struct RinEvalResult {
     bool ok;
@@ -154,6 +189,23 @@ RinEvalResult rin_eval(Rin *rin, const char *source);
 RinEvalResult rin_eval_with(Rin *rin, const char *source, const RinBinding *bindings, size_t binding_count);
 RinEvalResult rin_eval_with_resolved(Rin *rin, const char *source, const RinResolvedBinding *bindings, size_t binding_count);
 RinEvalResult rin_load(Rin *rin, const char *mod_name, const char *source);
+RinEvalResult rin_load_modules(Rin *rin, const RinModuleSource *modules, size_t module_count);
+/* ソース先頭の import 宣言列を抽出する（ゼロヒープ）。
+ * - 戻り値 0: 成功（out_imports / out_names へ全件書き込み済み）。
+ * - 戻り値 1: 容量不足（切り詰めず、*out_import_count / *out_name_count に必要件数を書き込む）。
+ * - 戻り値 -1: エラー（rin != NULL なら rin_last_error(rin) へ記録する）。
+ * rin は NULL 可。out_import_count / out_name_count は必須（NULL はエラー）。
+ */
+int rin_parse_imports(
+    Rin *rin,
+    const char *source,
+    RinImportSpec *out_imports,
+    size_t import_cap,
+    size_t *out_import_count,
+    RinImportNameSlice *out_names,
+    size_t name_cap,
+    size_t *out_name_count
+);
 RinEvalResult rin_call(Rin *rin, const char *fn_name, const RinValue *const *args, size_t argc);
 RinEvalResult rin_call_in(Rin *rin, const char *mod_name, const char *fn_name, const RinValue *const *args, size_t argc);
 bool rin_fn_arity(const Rin *rin, const char *fn_name, size_t *out_arity);

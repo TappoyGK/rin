@@ -301,6 +301,12 @@ impl ModuleTable {
         self.vals.as_mut_slice()[id as usize].replace(val)
     }
 
+    pub(super) fn unset_val(&mut self, id: u32, pool: &mut Pool<'_>) {
+        if let Some(v) = self.vals.as_mut_slice()[id as usize].take() {
+            pool.release_val(v);
+        }
+    }
+
     pub(super) fn release_all(&mut self, pool: &mut Pool<'_>) {
         for slot in self.vals.as_mut_slice() {
             if let Some(v) = slot.take() {

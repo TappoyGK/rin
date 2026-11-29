@@ -89,12 +89,28 @@ fn frozen_exposes_loaded_modules_without_import_and_keeps_isolation() {
     assert_eq!(iso_err.kind, ErrorKind::Type);
     assert_eq!(iso_err.rule(), "expr.name");
 
+    builder
+        .load_module("hidden_mod", "(def secret_val 7) (export secret_val)")
+        .unwrap();
+    // 読み込み段階で大域 import したモジュールのみ凍結後へ引き継がれる。
+    builder.eval("(import math_mod)").unwrap();
+
     let mut machine = builder.freeze().unwrap();
 
-    // 実行段階では import なしで公開シンボルを参照できる。
+    // 実行段階では読み込み段階で大域 import したモジュールの公開シンボルを参照できる。
     assert_eq!(
         machine.eval("(math_mod.add math_mod.base_val 2)").unwrap(),
         Value::Int(42)
+    );
+
+    // 読み込んだだけで大域 import していないモジュールは凍結後も参照できない。
+    let unimp_err = machine.eval("hidden_mod.secret_val").unwrap_err();
+    assert_eq!(unimp_err.kind, ErrorKind::Type);
+    assert_eq!(unimp_err.rule(), "expr.name");
+    assert!(
+        !unimp_err.message.contains("did you mean"),
+        "未 import モジュールは候補に含まれないこと: {}",
+        unimp_err.message
     );
 
     // 非公開シンボルは依然として参照できない。
@@ -102,7 +118,7 @@ fn frozen_exposes_loaded_modules_without_import_and_keeps_isolation() {
     assert_eq!(priv_err.kind, ErrorKind::Type);
     assert_eq!(priv_err.rule(), "expr.module");
 
-    // 凍結時の未定義名候補には読み込み済みモジュール名も含まれる。
+    // 凍結時の未定義名候補には大域 import 済みのモジュール別名が含まれる。
     let hint_err = machine.eval("math_mo").unwrap_err();
     assert_eq!(hint_err.rule(), "expr.name");
     assert!(
@@ -239,6 +255,8 @@ fn c_ffi_freeze_blocks_mutations_and_enables_direct_module_access() {
         );
 
         // 凍結（2 回目も冪等に成功）
+        // 凍結前の rin_build で大域 import したモジュールは凍結後も参照できる
+        assert!(rin_build(m, c"(import mod_a)".as_ptr()).ok);
         assert!(rin_freeze(m));
         assert!(rin_last_error(m).is_null());
         assert!(rin_freeze(m));

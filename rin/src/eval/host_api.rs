@@ -101,15 +101,6 @@ impl EnvState<'_> {
             );
             return Err(self.pool.core.error.as_ref());
         }
-        if self.modules.get_val(name).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("cannot bind '{name}': conflicts with loaded module '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
-        }
         let Some(id) = self.syms.intern(&mut self.pool, name) else {
             self.pool.core.err_str(
                 "eval.limits",
@@ -190,15 +181,6 @@ impl EnvState<'_> {
                 ErrorKind::Runtime,
                 Span::default(),
                 format_args!("cannot bind reserved keyword '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
-        }
-        if self.modules.get_val(name).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("cannot bind '{name}': conflicts with loaded module '{name}'"),
             );
             return Err(self.pool.core.error.as_ref());
         }
@@ -1056,6 +1038,14 @@ impl Builder<'_> {
     /// モジュールを読み込み、失敗時は借用エラー [`ErrorRef`] を返す。
     pub fn load_module_ref(&mut self, name: &str, source: &str) -> Result<(), ErrorRef<'_>> {
         match self.inner.load_module_inner(name, source) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self.inner.pool.core.error.as_ref()),
+        }
+    }
+
+    /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（システムヒープ不使用）。
+    pub fn load_modules_ref(&mut self, modules: &[(&str, &str)]) -> Result<(), ErrorRef<'_>> {
+        match self.inner.load_modules_inner(modules) {
             Ok(()) => Ok(()),
             Err(_) => Err(self.inner.pool.core.error.as_ref()),
         }

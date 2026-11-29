@@ -79,7 +79,11 @@ fn all_32_keywords_rejected_in_all_source_binding_positions() {
         assert_parse_keyword_err(&format!("(fn ((x i64) ({kw} i64)) -> i64 1)"), 15);
         assert_parse_keyword_err(&format!("(let ({kw} 1) 0)"), 7);
         assert_parse_keyword_err(&format!("(let (x 1 {kw} 2) 0)"), 11);
-        assert_parse_keyword_err(&format!("(import {kw})"), 9);
+        if kw != "->" {
+            assert_parse_keyword_err(&format!("(import {kw})"), 9);
+            assert_parse_keyword_err(&format!("(import game/{kw})"), 9);
+        }
+        assert_parse_keyword_err(&format!("(import a as {kw})"), 14);
         assert_parse_keyword_err(&format!("(match some(1) (some({kw}) 1) (none 0))"), 22);
         assert_parse_keyword_err(&format!("(match ok(1) (ok({kw}) 1) (err(_) 0))"), 18);
         assert_parse_keyword_err(&format!("(match err(1) (err({kw}) 1) (ok(_) 0))"), 20);

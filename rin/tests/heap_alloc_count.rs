@@ -178,7 +178,7 @@ fn zero_heap_full_rust_lifecycle_and_error_paths() {
             )
             .unwrap();
         builder
-            .eval_ref("(defschema Meta (struct Meta (tag text) (count i64)))")
+            .eval_ref("(import cards) (defschema Meta (struct Meta (tag text) (count i64)))")
             .unwrap();
 
         let s = builder.val_text("fireball").unwrap();
@@ -447,6 +447,7 @@ fn zero_heap_full_c_ffi_lifecycle() {
                 c"(defn f ((x i64)) -> i64 (+ x 1)) (defn boom () -> i64 (/ 1 0))".as_ptr(),
             );
             assert!(lr.ok);
+            assert!(rin_build(m, c"(import mod_a)".as_ptr()).ok);
 
             let v_int = rin_int(m, 41);
             let v_flt = rin_float(m, 1.5);
