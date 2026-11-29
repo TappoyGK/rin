@@ -59,14 +59,21 @@ Rin は次のものを含まない。
 
 **[src.ident]** 識別子は、ASCII 英字・`_`・演算子記号（`+ - * / % = ! < >`）のいずれかで始まり、ASCII 英字・ASCII 数字・`_`・演算子記号が続く（`'` は含まない）。識別子の直後に空白や区切りを挟まず `'` が続く場合（例：`y'`）は字句エラーである。大文字と小文字を区別する。先頭が大文字の識別子は、構造体名および列挙型名として扱う。
 
-**[src.keywords]** 次の語は予約語または特殊リテラルである。
+**[src.keywords]** 次の 32 語は予約語である。
 
 ```text
 def defn defschema fn let if when match with import export
 quote quasiquote unquote unquote_splicing
 tuple field index variant struct
 true false none some ok err inf nan
+and or deftest ->
 ```
+
+予約語はいかなる位置でも新しい名前として束縛できない。対象は `def` の変数名、`defn` の関数名、`fn` / `defn` の仮引数、`let` の束縛名、`match` パターンの束縛変数（`Pattern::Var` および `some(name)` 等の内側束縛）、`import` の束縛名、およびホスト API からの束縛名（`Builder::bind` / `bind_val`、`Machine::eval_with` / `eval_with_vals`、`rin::eval_with` / `rin::eval_with_allocator`、`rin_bind` / `rin_bind_resolved`、`rin_eval_with` / `rin_eval_with_resolved`）とする。ソース中の束縛位置に予約語が現れた場合は、未実行の分岐や関数本体を含めて構文解析時に `[src.keywords]` の構文エラー（位置は該当名トークン）とする。ホスト API から予約語を束縛しようとした場合は、ソースの評価や環境の変更を行わずに `[src.keywords]` の実行時エラー（位置 `0:0`）を返す。
+
+- `deftest` はテストモードの内外を問わず予約語である（`check`・`check_eq` は予約語に含めない）。
+- `and`・`or` は呼び出し先頭位置では `[op.logic]` の短絡評価を行い、値位置では第 1 級の組み込み関数値（例：`(fold and true [true false])`）として参照できる。
+- 次のような非束縛位置では予約語の使用を許可する：`quote` / `quasiquote` 内のデータ（ただし `quasiquote` 内で評価される `unquote` / `unquote_splicing` 内の式には通常の束縛禁止を適用する）、`(text->ident "if")` 等の `ident` 値、構造体フィールド名（`defschema`・構造体リテラル・`.` / `field` / `with`）、`match` のリテラルおよびタグパターン（`true`・`false`・`none`・`some(v)` 等）、およびモジュール修飾のメンバ参照。
 
 **[src.int]** 整数リテラルは、10 進数（任意の位置に `_` を含められる）、先頭に `-` を付けた負の整数、または `0x` / `0X` で始まる 16 進数で表し、`i64` として解釈する。`i64` の範囲を超えるリテラルは字句エラーである。
 
@@ -198,9 +205,9 @@ true false none some ok err inf nan
 **[pat.kinds]** パターンには次のものを書ける。
 
 - `_`：任意の値に一致するワイルドカード
-- `name`（小文字始まり）：任意の値に一致し、`name` に束縛する
+- `name`（小文字始まり・`[src.keywords]` の予約語以外）：任意の値に一致し、`name` に束縛する
 - リテラル：整数、`true` / `false`、文字、文字列、`'ident`（`ident` 値に一致）
-- `none`、`some(name)`、`ok(name)`、`err(name)`（`name` には `_` も書ける）
+- `none`、`some(name)`、`ok(name)`、`err(name)`（`name` には予約語以外または `_` を書ける）
 - `datum` 型パターン：`i64(name)`、`f64(name)`、`bool(name)`、`char(name)`、`text(name)`、`ident(name)`、`list(name)`（`list(name)` の `name` は `(list datum)` 型に束縛。`none` と合わせた 8 種で `datum` を網羅する）
 - `Type.Variant`、`Type.Variant(name)`、およびモジュール修飾の `mod.Type.Variant`、`mod.Type.Variant(name)`
 
@@ -238,7 +245,7 @@ true false none some ok err inf nan
 
 **[op.cmp]** `==`、`!=` は同じ型の値同士を比較して `bool` を返す。また、片側または両側が `datum` の場合（他方は `datum` へ暗黙に受け入れ可能な型であること）は等値比較を許可し、異なる種類の値同士では `==` が `false`、`!=` が `true` を返す。`<`、`<=`、`>`、`>=` は `i64` 同士、`f64` 同士、`text` 同士、または `ident` 同士（Unicode コードポイント辞書順）を比較して `bool` を返す。異なる型同士（`ident` と `text` を含む）の比較、順序付けできない型（`datum` を含む）の大小比較、または引数の個数誤りは型エラーである。
 
-**[op.logic]** `and` と `or` は 1 個以上の `bool` 式を受け取り、左から短絡評価して `bool` を返す。`not` は 1 個の `bool` 値を否定する。引数が `bool` でない場合や引数の個数誤りは型エラーである。
+**[op.logic]** `and` と `or` は予約語（`[src.keywords]`）であり、呼び出しの先頭位置では 1 個以上の `bool` 式を受け取り左から短絡評価して `bool` を返す。値位置では第 1 級の組み込み関数値として参照できる。`not` は 1 個の `bool` 値を否定する。引数が `bool` でない場合や引数の個数誤りは型エラーである。
 
 **[fn.convert]** `as_f64` は `i64` または `f64` を `f64` に変換する。`as_i64` は `i64` または `f64` を `i64` に変換する。`ident->text` は `ident` を `text` に変換する。`text->ident` は `text` が識別子として有効なら `some(ident)`、無効なら `none` を返す。引数の型や個数の誤りは型エラーであり、`as_i64` で `f64` が有限でない場合または `i64` の範囲外の場合は実行時エラーである。
 
@@ -526,7 +533,7 @@ DatumPrimary ::= INT | FLOAT | STRING | CHAR
 
 ## テスト用の構文
 
-**[test.deftest]** `(deftest "name" body...)` は名前付きテストを定義する。テストファイルのトップレベルでのみ使用でき、名前は文字列とする。同じファイル内の名前の重複は構文エラーとする。本体は空でもよく、本体の最外側（トップレベル）には宣言と式を書ける。通常の `eval` / `load_module` では、未実行の分岐内を含めて `deftest` を構文エラーとする。
+**[test.deftest]** `(deftest "name" body...)` は名前付きテストを定義する。`deftest` はテストモードの内外を問わず予約語（`[src.keywords]`）である。テストファイルのトップレベルでのみ使用でき、名前は文字列とする。同じファイル内の名前の重複は構文エラーとする。本体は空でもよく、本体の最外側（トップレベル）には宣言と式を書ける。通常の `eval` / `load_module` では、未実行の分岐内を含めて `deftest` を構文エラーとする。
 
 **[test.check]** `(check expr)` は `bool` 型の `expr` の評価結果が `true` であることを検査する。`(check_eq actual expected)` は `==` で比較可能な同じ型（または `[op.cmp]` の `datum` 比較規則を満たす型）の 2 引数を左から順に 1 回評価して比較する。`check` に `bool` 以外を渡した場合や、`check_eq` に比較できない型同士を渡した場合は検査失敗ではなく型エラーとなる。両形式とも `deftest` の本体内だけで使用でき、成功・失敗のどちらでも `void` を返す。引数の数が不正な場合は構文エラーとする。検査失敗は記録して評価を続ける。通常の `eval` / `load_module` でこれらの形式を使用した場合は構文エラーとする。テスト用の形式は関数値として渡せない。同名の変数や仮引数は、束縛の有効範囲で通常の値として参照できる。呼び出しの先頭に書いた `check` / `check_eq` は特殊形式として扱う。
 

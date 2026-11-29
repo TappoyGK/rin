@@ -219,11 +219,22 @@ fn test_form_names_can_be_bound_as_ordinary_values() {
         r#"(deftest "capture" (let (check 3 f (fn () check)) (check_eq (f) 3)))"#,
         r#"(deftest "match" (match some(4) (some(check) (check_eq check 4)) (none (check false))))"#,
         r#"(def check 5) (deftest "global" (check_eq check 5))"#,
-        r#"(deftest "names" (let (deftest 1 check_eq 2) (check (== (+ deftest check_eq) 3))))"#,
+        r#"(deftest "names" (let (check 1 check_eq 2) (check (== (+ check check_eq) 3))))"#,
     ] {
         let report = run(&[("bindings", source)], &[], Limits::default());
         assert!(report.is_success(), "{source}: {report:?}");
     }
+    let reserved = run(
+        &[(
+            "reserved",
+            r#"(deftest "names" (let (deftest 1) (check (== deftest 1))))"#,
+        )],
+        &[],
+        Limits::default(),
+    );
+    assert_eq!(reserved.errors.len(), 1);
+    assert_eq!(reserved.errors[0].error.kind, ErrorKind::Parse);
+    assert_eq!(reserved.errors[0].error.rule(), "src.keywords");
     for source in [
         r#"(deftest "scope" (let (check 1) check) (let (c check) c))"#,
         r#"(deftest "init" (let (check check) check))"#,

@@ -250,6 +250,23 @@ impl Parser<'_, '_, '_> {
         }
     }
 
+    fn reject_keyword_binding(&mut self, name: RawStr, span: Span) -> Result<(), ErrRecorded> {
+        if crate::lexer::is_keyword(name.as_str()) {
+            return Err(self.parse_err_fmt(
+                "src.keywords",
+                span,
+                format_args!("cannot bind reserved keyword '{}'", name.as_str()),
+            ));
+        }
+        Ok(())
+    }
+
+    fn expect_binding_ident(&mut self, what: &str) -> Result<(RawStr, Span), ErrRecorded> {
+        let (name, span) = self.expect_ident(what)?;
+        self.reject_keyword_binding(name, span)?;
+        Ok((name, span))
+    }
+
     fn check_nesting(&mut self, depth: usize, span: Span) -> Result<(), ErrRecorded> {
         if depth > MAX_SYNTAX_NESTING {
             return Err(self.parse_err_fmt(

@@ -437,7 +437,7 @@ impl Parser<'_, '_, '_> {
             match head.as_str() {
                 "def" => {
                     self.advance()?; // def
-                    let (name, _) = self.expect_ident("variable name")?;
+                    let (name, _) = self.expect_binding_ident("variable name")?;
                     // `(def name TypeExpr expr)` か `(def name expr)` かを先読みで判定する。
                     let has_type_ann = self.def_has_type_annotation()?;
                     let (ty, ty_depth) = if has_type_ann {
@@ -464,7 +464,7 @@ impl Parser<'_, '_, '_> {
                 }
                 "import" => {
                     self.advance()?; // import
-                    let (name, _) = self.expect_ident("module name")?;
+                    let (name, _) = self.expect_binding_ident("module name")?;
                     self.expect(WorkTokenKind::RParen, "')'")?;
                     return Ok(NextStep::HaveExpr(
                         Expr::new(start, ExprKind::Import { name }),
@@ -495,7 +495,7 @@ impl Parser<'_, '_, '_> {
                 }
                 "defn" => {
                     self.advance()?; // defn
-                    let (name, _) = self.expect_ident("function name")?;
+                    let (name, _) = self.expect_binding_ident("function name")?;
                     let (params, p_depth) = self.parse_param_list()?;
                     let (ret_ty, r_depth) = self.parse_opt_return_type()?;
                     return self.start_nonempty_body(
@@ -531,7 +531,7 @@ impl Parser<'_, '_, '_> {
                             },
                         );
                     }
-                    let (key, _) = self.expect_ident("binding name")?;
+                    let (key, _) = self.expect_binding_ident("binding name")?;
                     let lf = self.alloc_box(
                         LetBindFrame {
                             start,

@@ -83,6 +83,15 @@ impl EnvState<'_> {
         ty: crate::TypeHandle,
         val: Val,
     ) -> Result<(), ErrorRef<'_>> {
+        if crate::lexer::is_keyword(name) {
+            self.pool.core.err_fmt(
+                "src.keywords",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("cannot bind reserved keyword '{name}'"),
+            );
+            return Err(self.pool.core.error.as_ref());
+        }
         if !self.type_env.is_valid_handle(ty) {
             self.pool.core.err_str(
                 "type.boundary",
@@ -175,6 +184,15 @@ impl EnvState<'_> {
         type_expr: &str,
         val: Val,
     ) -> Result<(), ErrorRef<'_>> {
+        if crate::lexer::is_keyword(name) {
+            self.pool.core.err_fmt(
+                "src.keywords",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("cannot bind reserved keyword '{name}'"),
+            );
+            return Err(self.pool.core.error.as_ref());
+        }
         if self.modules.get_val(name).is_some() {
             self.pool.core.err_fmt(
                 "expr.def",
@@ -378,6 +396,14 @@ impl EnvState<'_> {
         }
         let mut extra_exprs = RawVec::<(&str, crate::ast::TypeExpr)>::new();
         for &(bname, bty, bval) in bindings {
+            if crate::lexer::is_keyword(bname) {
+                return Err(self.pool.core.err_fmt(
+                    "src.keywords",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("cannot bind reserved keyword '{bname}'"),
+                ));
+            }
             let te = parse_type_expr_work(bty, &mut self.pool.work, &mut self.pool.core)?;
             validate_boundary_type_expr(
                 &te,
@@ -490,6 +516,14 @@ impl EnvState<'_> {
         }
         let mut extra_types = RawVec::<(&str, crate::typecheck::TypeId)>::new();
         for &(bname, bty, bval) in bindings {
+            if crate::lexer::is_keyword(bname) {
+                return Err(self.pool.core.err_fmt(
+                    "src.keywords",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("cannot bind reserved keyword '{bname}'"),
+                ));
+            }
             if !self.type_env.is_valid_handle(bty) {
                 return Err(self.pool.core.err_str(
                     "type.boundary",

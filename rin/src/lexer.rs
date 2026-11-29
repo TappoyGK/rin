@@ -867,6 +867,45 @@ pub(crate) fn is_valid_ident(s: &str) -> bool {
     is_ident_start(first) && bytes[1..].iter().copied().all(is_ident_continue)
 }
 
+/// `[src.keywords]` の予約語（全 32 語）かどうかを判定する。
+pub(crate) fn is_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "def"
+            | "defn"
+            | "defschema"
+            | "fn"
+            | "let"
+            | "if"
+            | "when"
+            | "match"
+            | "with"
+            | "import"
+            | "export"
+            | "quote"
+            | "quasiquote"
+            | "unquote"
+            | "unquote_splicing"
+            | "tuple"
+            | "field"
+            | "index"
+            | "variant"
+            | "struct"
+            | "true"
+            | "false"
+            | "none"
+            | "some"
+            | "ok"
+            | "err"
+            | "inf"
+            | "nan"
+            | "and"
+            | "or"
+            | "deftest"
+            | "->"
+    )
+}
+
 pub(crate) fn named_char(name: &[u8]) -> Option<char> {
     match name {
         b"nul" => Some('\0'),
