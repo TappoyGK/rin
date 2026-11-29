@@ -107,6 +107,26 @@ pub(crate) fn is_pure_builtin_module(path: &str) -> bool {
     matches!(path, "rin:core" | "rin:math")
 }
 
+/// テスト実行環境専用の組み込みモジュールかどうかを返す。
+#[inline]
+pub(crate) fn is_test_builtin_module(path: &str) -> bool {
+    path == "rin:test"
+}
+
+/// `rin:test` の公開シンボル名一覧（ASCII 辞書順）。
+pub(crate) const RIN_TEST_EXPORT_NAMES: [&str; 2] = ["assert", "assert_eq"];
+
+/// `rin:test` の公開シンボルを名前で検索する。
+#[inline]
+pub(crate) fn lookup_rin_test_export(name: &str) -> Option<crate::bytecode::BuiltinId> {
+    use crate::bytecode::BuiltinId;
+    match name {
+        "assert" => Some(BuiltinId::TestAssert),
+        "assert_eq" => Some(BuiltinId::TestAssertEq),
+        _ => None,
+    }
+}
+
 /// `rin:core` の公開シンボルを名前で検索する。
 #[inline]
 pub(crate) fn lookup_rin_core_export(name: &str) -> Option<crate::bytecode::BuiltinId> {

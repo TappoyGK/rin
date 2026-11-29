@@ -29,9 +29,9 @@ use crate::math::MathFma;
 use crate::mem::{AllocCore, RawMap, RawStr, RawVec, WorkArena, fnv1a_bytes};
 use crate::parser::{parse_program_work, parse_type_expr_work};
 use crate::permissions::{
-    Config, Permission, Permissions, RIN_MATH_EXPORT_NAMES, RinMathExport,
-    builtin_module_permission, is_pure_builtin_module, lookup_rin_core_export,
-    lookup_rin_math_export,
+    Config, Permission, Permissions, RIN_MATH_EXPORT_NAMES, RIN_TEST_EXPORT_NAMES, RinMathExport,
+    builtin_module_permission, is_pure_builtin_module, is_test_builtin_module,
+    lookup_rin_core_export, lookup_rin_math_export, lookup_rin_test_export,
 };
 use crate::pool::{Obj, Pool, RVal};
 use crate::typecheck::{
@@ -240,20 +240,23 @@ impl ModuleTable {
         (0..names.len()).filter_map(move |i| vals[i].map(|_| names[i].as_str()))
     }
 
-    /// 候補提示用のモジュール名一覧（未登録の純粋組み込み・許可済み権限付き組み込みも含む）。
+    /// 候補提示用のモジュール名一覧（未登録の純粋組み込み・許可済み権限付き組み込み・テスト組み込みも含む）。
     pub(super) fn loaded_names_with_permissions(
         &self,
         permissions: Permissions,
+        test_env: bool,
     ) -> impl Iterator<Item = &str> {
         let pending_core = self.get_val("rin:core").is_none().then_some("rin:core");
         let pending_math = self.get_val("rin:math").is_none().then_some("rin:math");
         let pending_io = (permissions.is_enabled(Permission::Io)
             && self.get_val(Permission::Io.module_path()).is_none())
         .then_some(Permission::Io.module_path());
+        let pending_test = (test_env && self.get_val("rin:test").is_none()).then_some("rin:test");
         self.loaded_names()
             .chain(pending_core)
             .chain(pending_math)
             .chain(pending_io)
+            .chain(pending_test)
     }
 
     pub(super) fn ensure_module(
@@ -377,6 +380,7 @@ impl ModuleTable {
 pub(super) struct EnvState<'a> {
     limits: Limits,
     permissions: Permissions,
+    test_env: bool,
     math_fma: MathFma,
     pool: Pool<'a>,
     syms: SymTable,
@@ -386,6 +390,8 @@ pub(super) struct EnvState<'a> {
     modules: ModuleTable,
     type_env: TypeEnv,
     last_result: RVal,
+    #[cfg(feature = "std-value")]
+    test_failures: Option<crate::test::TestFailureLog>,
 }
 
 #[inline(always)]
@@ -469,7 +475,7 @@ pub(super) struct Runner<'a, 'p> {
     pub(super) added_globals: RawVec<u32>,
     pub(super) stack: ValueStack,
     #[cfg(feature = "std-value")]
-    pub(super) check_failures: Vec<crate::test::CheckFailure>,
+    pub(super) test_failures: Option<&'a mut crate::test::TestFailureLog>,
 }
 
 /// 構造体フィールド `(name, val)` を `WorkArena` 上の安定マージソートで O(F log F) 整列する。

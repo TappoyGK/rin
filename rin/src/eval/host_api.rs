@@ -728,6 +728,31 @@ impl EnvState<'_> {
                     }
                 };
             }
+            if is_test_builtin_module(mod_name) {
+                if !self.test_env {
+                    let out = self.pool.core.error.begin_msg(
+                        "test.assert",
+                        ErrorKind::Runtime,
+                        Span::default(),
+                    );
+                    let _ = write!(
+                        out,
+                        "`{mod_name}.{fn_name}` is only available in the test environment"
+                    );
+                    return Err(self.pool.core.error.as_ref());
+                }
+                let Some(bid) = lookup_rin_test_export(fn_name) else {
+                    let out = self.pool.core.error.begin_msg(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        Span::default(),
+                    );
+                    let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                    write_available(out, "exports", RIN_TEST_EXPORT_NAMES.into_iter());
+                    return Err(self.pool.core.error.as_ref());
+                };
+                return self.call_rval_vals_ref(RVal::Builtin(bid), None, args, frozen);
+            }
             if let Some(perm) = builtin_module_permission(mod_name) {
                 if !self.permissions.is_enabled(perm) {
                     let out = self.pool.core.error.begin_msg(
@@ -759,7 +784,8 @@ impl EnvState<'_> {
             write_suggest(
                 out,
                 mod_name,
-                self.modules.loaded_names_with_permissions(self.permissions),
+                self.modules
+                    .loaded_names_with_permissions(self.permissions, self.test_env),
             );
             return Err(self.pool.core.error.as_ref());
         };

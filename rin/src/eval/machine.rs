@@ -80,11 +80,31 @@ impl<'a> Builder<'a> {
     }
 
     #[cfg(feature = "std-value")]
+    pub(crate) fn new_for_test(config: Config, alloc: &'a mut dyn Allocator) -> Self {
+        let mut inner = EnvState::new(config, alloc);
+        inner.test_env = true;
+        inner.type_env.set_test_env(true);
+        inner.test_failures = Some(crate::test::TestFailureLog::default());
+        Self { inner }
+    }
+
+    #[cfg(feature = "std-value")]
+    pub(crate) fn take_test_failures(&mut self) -> (Vec<crate::test::CheckFailure>, usize) {
+        match self.inner.test_failures.as_mut() {
+            Some(log) => (
+                std::mem::take(&mut log.failures),
+                std::mem::take(&mut log.omitted_failures),
+            ),
+            None => (Vec::new(), 0),
+        }
+    }
+
+    #[cfg(feature = "std-value")]
     pub(crate) fn run_test(
         &mut self,
         setup: &[crate::ast::Expr],
         body: &[crate::ast::Expr],
-    ) -> (Vec<crate::test::CheckFailure>, Result<(), Error>) {
+    ) -> Result<(), Error> {
         self.inner.run_test(setup, body)
     }
 
@@ -164,6 +184,7 @@ impl<'a> EnvState<'a> {
         Self {
             limits: config.limits,
             permissions: config.permissions,
+            test_env: false,
             math_fma: MathFma::default(),
             pool: Pool::with_config(alloc, config.limits.memory_bytes, config.memory),
             syms: SymTable::new(),
@@ -173,10 +194,12 @@ impl<'a> EnvState<'a> {
             modules: ModuleTable::new(),
             type_env: TypeEnv::with_permissions(config.permissions),
             last_result: RVal::Void,
+            #[cfg(feature = "std-value")]
+            test_failures: None,
         }
     }
 
-    /// 指定パスの組み込みモジュール（純粋組み込み・許可済み権限付き組み込み）を未登録なら登録する。
+    /// 指定パスの組み込みモジュール（純粋組み込み・許可済み権限付き組み込み・テスト組み込み）を未登録なら登録する。
     pub(super) fn ensure_builtin_module(&mut self, path: &str) -> Result<(), ErrRecorded> {
         if self.modules.get_val(path).is_some() {
             return Ok(());
@@ -186,6 +209,9 @@ impl<'a> EnvState<'a> {
         }
         if path == "rin:math" {
             return self.register_rin_math();
+        }
+        if path == "rin:test" && self.test_env {
+            return self.register_rin_test();
         }
         if let Some(perm) = builtin_module_permission(path)
             && self.permissions.is_enabled(perm)
@@ -208,6 +234,76 @@ impl<'a> EnvState<'a> {
             if crate::lexer::is_builtin_module_path(path) {
                 self.ensure_builtin_module(path)?;
             }
+        }
+        Ok(())
+    }
+
+    fn register_rin_test(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:test";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 2] = [("", RVal::Void); 2];
+        for (idx, &ename) in RIN_TEST_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let bid = lookup_rin_test_export(ename).expect("rin:test export");
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
+        let menv = ModuleTypeEnv {
+            name: RawStr::from_static(name),
+            exports_vals,
+            exports_types: RawMap::new(),
+            export_val_names,
+            export_type_names: RawVec::new(),
+        };
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
         }
         Ok(())
     }
@@ -933,7 +1029,7 @@ impl<'a> EnvState<'a> {
         &mut self,
         setup: &[crate::ast::Expr],
         body: &[crate::ast::Expr],
-    ) -> (Vec<crate::test::CheckFailure>, Result<(), Error>) {
+    ) -> Result<(), Error> {
         let mark = self.pool.work.mark(&self.pool.core);
         let mut combined = RawVec::<crate::ast::Expr>::new();
         for &e in setup.iter().chain(body.iter()) {
@@ -943,7 +1039,7 @@ impl<'a> EnvState<'a> {
             {
                 self.pool.work.rewind(&mut self.pool.core, mark);
                 let _ = self.pool.core.err_oom(Span::default());
-                return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
+                return Err(self.pool.core.error.to_owned_error());
             }
         }
         if self
@@ -951,7 +1047,7 @@ impl<'a> EnvState<'a> {
             .is_err()
         {
             self.pool.work.rewind(&mut self.pool.core, mark);
-            return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
+            return Err(self.pool.core.error.to_owned_error());
         }
         if check_program_work(
             combined.as_slice(),
@@ -972,7 +1068,7 @@ impl<'a> EnvState<'a> {
         .is_err()
         {
             self.pool.work.rewind(&mut self.pool.core, mark);
-            return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
+            return Err(self.pool.core.error.to_owned_error());
         }
         let chunk = match compile_program_parts(
             setup,
@@ -986,19 +1082,17 @@ impl<'a> EnvState<'a> {
             Ok(chunk) => chunk,
             Err(_) => {
                 self.pool.work.rewind(&mut self.pool.core, mark);
-                return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
+                return Err(self.pool.core.error.to_owned_error());
             }
         };
-        let (failures, result) = {
+        let result = {
             let mut runner = self.runner(None, false);
-            let result = runner
+            runner
                 .run_top_chunk(&chunk)
-                .map(|value| runner.pool.release_val(value));
-            (std::mem::take(&mut runner.check_failures), result)
+                .map(|value| runner.pool.release_val(value))
         };
         self.pool.work.rewind(&mut self.pool.core, mark);
-        let result = result.map_err(|_| self.pool.core.error.to_owned_error());
-        (failures, result)
+        result.map_err(|_| self.pool.core.error.to_owned_error())
     }
 
     #[cfg(feature = "std-value")]
@@ -1164,7 +1258,7 @@ impl<'a> EnvState<'a> {
             export_list: None,
             added_globals: RawVec::new(),
             #[cfg(feature = "std-value")]
-            check_failures: Vec::new(),
+            test_failures: self.test_failures.as_mut(),
             stack: ValueStack::new(),
         }
     }

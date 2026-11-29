@@ -421,20 +421,12 @@ impl Parser<'_, '_, '_> {
         };
 
         if let Some(head) = special {
-            if !self.test_mode && matches!(head.as_str(), "deftest" | "check" | "check_eq") {
-                return Err(if head.as_str() == "deftest" {
-                    self.parse_err(
-                        "test.deftest",
-                        start,
-                        "deftest is only allowed in test files",
-                    )
-                } else {
-                    self.parse_err(
-                        "test.check",
-                        start,
-                        "checks are only allowed inside deftest",
-                    )
-                });
+            if !self.test_mode && head.as_str() == "deftest" {
+                return Err(self.parse_err(
+                    "test.deftest",
+                    start,
+                    "deftest is only allowed in test files",
+                ));
             }
             match head.as_str() {
                 "def" => {

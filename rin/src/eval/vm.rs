@@ -407,7 +407,11 @@ impl<'a> Runner<'a, '_> {
                             }
                         }
                     } else {
-                        let val = self.apply_non_callback_builtin(b, arg_slice, span)?;
+                        let val = if matches!(b, BuiltinId::TestAssert | BuiltinId::TestAssertEq) {
+                            self.exec_test_assert(b, arg_slice, span, None, frames.as_slice())?
+                        } else {
+                            self.apply_non_callback_builtin(b, arg_slice, span)?
+                        };
                         match self.advance_builtin_with_value(frames, val)? {
                             Some(next_step) => {
                                 step = next_step;

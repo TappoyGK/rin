@@ -117,6 +117,58 @@ impl<'a> TypeChecker<'_, 'a> {
                 Ok(t0)
             }
 
+            // ── テストアサーション (`test.assert`) ──────────────────
+            BuiltinId::TestAssert => {
+                if args.len() != 1 {
+                    return Err(self.type_err("test.assert", span, "'assert' takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_BOOL))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_BOOL,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "test.assert",
+                )?;
+                Ok(WTY_VOID)
+            }
+            BuiltinId::TestAssertEq => {
+                if args.len() != 2 {
+                    return Err(self.type_err(
+                        "test.assert",
+                        span,
+                        "'assert_eq' takes 2 arguments",
+                    ));
+                }
+                let t0 = self.check_expr(&args[0], None)?;
+                let r0 = self.wpool.resolve(t0, self.core, args[0].span)?;
+                if matches!(self.wpool.get(r0), WorkTypeNode::Perm(TY_DATUM)) {
+                    let _ = self.check_expr(&args[1], Some(WTY_DATUM))?;
+                    return Ok(WTY_VOID);
+                }
+                let t1 = self.check_expr(&args[1], None)?;
+                let r1 = self.wpool.resolve(t1, self.core, args[1].span)?;
+                if matches!(self.wpool.get(r1), WorkTypeNode::Perm(TY_DATUM)) {
+                    if matches!(args[0].kind, ExprKind::None)
+                        || self
+                            .wpool
+                            .is_datum_compatible(r0, self.core, args[0].span)?
+                    {
+                        return Ok(WTY_VOID);
+                    }
+                    return Err(self.type_err(
+                        "test.assert",
+                        args[0].span,
+                        "cannot compare this type with datum",
+                    ));
+                }
+                self.wpool
+                    .unify(r0, r1, self.env, self.work, self.core, span, "test.assert")?;
+                Ok(WTY_VOID)
+            }
+
             // ── 等値比較 (`op.cmp`) ─────────────────────────────────
             BuiltinId::Eq | BuiltinId::Ne => {
                 if args.len() != 2 {

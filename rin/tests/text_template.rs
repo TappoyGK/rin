@@ -153,7 +153,7 @@ fn template_interpolation_escapes_and_errors() {
 
     // deftest のテスト名が text でないときのエラーに text が含まれる
     let report = rin::test::run(
-        &[("test.rin", "(deftest 123 (check true))")],
+        &[("test.rin", "(deftest 123 true)")],
         &[],
         Limits::default(),
     );

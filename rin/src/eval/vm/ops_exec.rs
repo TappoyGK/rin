@@ -7,33 +7,173 @@ use crate::mem::RawVec;
 use crate::pool::Pool;
 
 impl Runner<'_, '_> {
-    pub(super) fn exec_check(&mut self, equality: bool, span: Span) -> Result<(), ErrRecorded> {
-        let expected = if equality {
-            self.stack.pop().unwrap()
-        } else {
-            RVal::Bool(true)
-        };
-        let actual = self.stack.pop().unwrap();
-        let result = if equality {
-            self.eq_cmp(true, &[actual, expected], span)
-        } else {
-            Ok(RVal::Bool(matches!(actual, RVal::Bool(true))))
-        };
-        #[cfg(feature = "std-value")]
-        if matches!(result, Ok(RVal::Bool(false))) {
-            self.check_failures.push(crate::test::CheckFailure {
-                at: span,
-                actual: self.pool.export(actual),
-                expected: self.pool.export(expected),
-                equality,
-            });
+    #[cold]
+    #[inline(never)]
+    pub(super) fn call_test_assert_from_stack(
+        &mut self,
+        b: BuiltinId,
+        arg_start: usize,
+        argc: usize,
+        span: Span,
+        current_frame: &RinFrame<'_>,
+        frames: &[FrameEntry<'_>],
+    ) -> Result<(), ErrRecorded> {
+        if !self.try_charge(1) {
+            self.release_stack_from(arg_start - 1);
+            return self.step_limit_result(span);
         }
-        self.pool.release_val(actual);
-        if equality {
-            self.pool.release_val(expected);
+        let res = match argc {
+            1 => {
+                let a = self.stack.as_slice()[arg_start];
+                self.stack.truncate(arg_start - 1);
+                let r = self.exec_test_assert(b, &[a], span, Some(current_frame), frames);
+                self.pool.release_val(a);
+                r
+            }
+            2 => {
+                let s = self.stack.as_slice();
+                let a = s[arg_start];
+                let c = s[arg_start + 1];
+                self.stack.truncate(arg_start - 1);
+                let r = self.exec_test_assert(b, &[a, c], span, Some(current_frame), frames);
+                self.pool.release_val(a);
+                self.pool.release_val(c);
+                r
+            }
+            _ => {
+                let mut tmp = RawVec::new();
+                for i in arg_start..arg_start + argc {
+                    if tmp
+                        .push_work(
+                            &mut self.pool.work,
+                            &mut self.pool.core,
+                            self.stack.get_copy(i),
+                        )
+                        .is_none()
+                    {
+                        self.release_stack_from(arg_start - 1);
+                        return Err(self.work_oom(span));
+                    }
+                }
+                self.stack.truncate(arg_start - 1);
+                let r = self.exec_test_assert(b, tmp.as_slice(), span, Some(current_frame), frames);
+                for &v in tmp.as_slice() {
+                    self.pool.release_val(v);
+                }
+                r
+            }
+        };
+        let val = res?;
+        self.stack_push(val, span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::eval) fn exec_test_assert_standalone(
+        &mut self,
+        b: BuiltinId,
+        args: &[RVal],
+        span: Span,
+    ) -> Result<RVal, ErrRecorded> {
+        self.exec_test_assert(b, args, span, None, &[])
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn exec_test_assert(
+        &mut self,
+        b: BuiltinId,
+        args: &[RVal],
+        span: Span,
+        current_frame: Option<&RinFrame<'_>>,
+        frames: &[FrameEntry<'_>],
+    ) -> Result<RVal, ErrRecorded> {
+        match b {
+            BuiltinId::TestAssert => {
+                let [actual] = args else {
+                    return Err(self.err_runtime("test.assert", span, "'assert' takes 1 argument"));
+                };
+                let RVal::Bool(cond) = *actual else {
+                    let tname = actual.type_name(self.pool);
+                    return Err(self.err_runtime_fmt(
+                        "test.assert",
+                        span,
+                        format_args!("'assert' expects bool, got {tname}"),
+                    ));
+                };
+                #[cfg(feature = "std-value")]
+                if !cond {
+                    let is_full = self.test_failures.as_deref().is_some_and(|l| l.is_full());
+                    if is_full {
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.record_omitted();
+                        }
+                    } else if self.test_failures.is_some() {
+                        let (module, backtrace, omitted_frames) =
+                            self.capture_test_backtrace(current_frame, frames);
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.push(crate::test::CheckFailure {
+                                assertion: crate::test::AssertionKind::Assert,
+                                at: span,
+                                module,
+                                backtrace,
+                                omitted_frames,
+                                actual: "false".to_owned(),
+                                expected: "true".to_owned(),
+                                actual_truncated: false,
+                                expected_truncated: false,
+                            });
+                        }
+                    }
+                }
+                #[cfg(not(feature = "std-value"))]
+                let _ = (cond, current_frame, frames);
+                Ok(RVal::Void)
+            }
+            BuiltinId::TestAssertEq => {
+                let [actual, expected] = args else {
+                    return Err(self.err_runtime(
+                        "test.assert",
+                        span,
+                        "'assert_eq' takes 2 arguments",
+                    ));
+                };
+                let eq = self.eq_cmp(true, &[*actual, *expected], span)?;
+                #[cfg(feature = "std-value")]
+                if matches!(eq, RVal::Bool(false)) {
+                    let is_full = self.test_failures.as_deref().is_some_and(|l| l.is_full());
+                    if is_full {
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.record_omitted();
+                        }
+                    } else if self.test_failures.is_some() {
+                        let (actual_str, actual_truncated) =
+                            crate::test::format_rval_bounded(*actual, self.pool);
+                        let (expected_str, expected_truncated) =
+                            crate::test::format_rval_bounded(*expected, self.pool);
+                        let (module, backtrace, omitted_frames) =
+                            self.capture_test_backtrace(current_frame, frames);
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.push(crate::test::CheckFailure {
+                                assertion: crate::test::AssertionKind::AssertEq,
+                                at: span,
+                                module,
+                                backtrace,
+                                omitted_frames,
+                                actual: actual_str,
+                                expected: expected_str,
+                                actual_truncated,
+                                expected_truncated,
+                            });
+                        }
+                    }
+                }
+                #[cfg(not(feature = "std-value"))]
+                let _ = (eq, current_frame, frames);
+                Ok(RVal::Void)
+            }
+            _ => unreachable!(),
         }
-        result?;
-        self.stack_push(RVal::Void, span)
     }
 
     pub(super) fn exec_format_template(

@@ -130,6 +130,7 @@ static NEXT_ENV_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) struct TypeEnv {
     env_id: u64,
     permissions: crate::permissions::Permissions,
+    test_env: bool,
     commit_seq: u64,
     types: RawVec<PermTypeNode>,
     boundary_ok: RawVec<bool>,
@@ -156,6 +157,7 @@ impl TypeEnv {
         Self {
             env_id: NEXT_ENV_ID.fetch_add(1, Ordering::Relaxed),
             permissions,
+            test_env: false,
             commit_seq: 0,
             types: RawVec::new(),
             boundary_ok: RawVec::new(),
@@ -176,6 +178,16 @@ impl TypeEnv {
     #[inline]
     pub(crate) fn permissions(&self) -> crate::permissions::Permissions {
         self.permissions
+    }
+
+    #[inline]
+    pub(crate) fn set_test_env(&mut self, enabled: bool) {
+        self.test_env = enabled;
+    }
+
+    #[inline]
+    pub(crate) fn is_test_env(&self) -> bool {
+        self.test_env
     }
 
     #[inline]
@@ -686,10 +698,13 @@ impl TypeEnv {
             .is_enabled(crate::permissions::Permission::Io)
             && self.lookup_module("rin:io").is_none())
         .then_some("rin:io");
+        let pending_test =
+            (self.test_env && self.lookup_module("rin:test").is_none()).then_some("rin:test");
         self.iter_module_names()
             .chain(pending_core)
             .chain(pending_math)
             .chain(pending_io)
+            .chain(pending_test)
     }
 
     /// 失敗時の巻き戻し用スナップショットを取得する。
