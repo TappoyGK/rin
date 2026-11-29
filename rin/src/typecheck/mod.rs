@@ -24,8 +24,8 @@ pub(crate) use boundary::{
 };
 pub(crate) use checker::{CheckOptions, check_program_work, resolve_type_expr_perm};
 pub(crate) use types::{
-    FnSig, ModuleTypeEnv, PermTypeNode, SchemaDef, SchemaId, SchemaKind, TY_BOOL, TY_CHAR,
-    TY_DATUM, TY_F64, TY_I64, TY_IDENT, TY_TEXT, TY_VOID, TypeEnv, TypeEnvSnapshot, TypeId,
-    ValBinding, VariantCase,
+    BindingOrigin, FnSig, ModuleTypeEnv, PermTypeNode, SchemaDef, SchemaId, SchemaKind, TY_BOOL,
+    TY_CHAR, TY_DATUM, TY_F64, TY_I64, TY_IDENT, TY_TEXT, TY_VOID, TypeEnv, TypeEnvSnapshot,
+    TypeId, ValBinding, VariantCase,
 };
 pub(crate) use work_types::TYPECHECK_WORK_MULTIPLIER;

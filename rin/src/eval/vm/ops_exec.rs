@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use super::*;
 use crate::mem::RawVec;
+use crate::pool::Pool;
 
 impl Runner<'_, '_> {
     pub(super) fn exec_check(&mut self, equality: bool, span: Span) -> Result<(), ErrRecorded> {
@@ -649,7 +650,12 @@ impl Runner<'_, '_> {
         self.stack_push(res?, span)
     }
 
-    pub(super) fn exec_import(&mut self, id: u32, span: Span) -> Result<(), ErrRecorded> {
+    pub(super) fn exec_import(
+        &mut self,
+        chunk: &Chunk,
+        idx: u32,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
         if self.frozen {
             return Err(self.err_runtime(
                 "env.frozen",
@@ -657,53 +663,110 @@ impl Runner<'_, '_> {
                 "'import' is not allowed in a frozen environment",
             ));
         }
-        let name = self.syms.name(id).unwrap_or("?");
-        let Some(mod_val) = self.modules.get_val(name) else {
+        let spec = chunk.import_specs.as_slice()[idx as usize];
+        let path = spec.path.as_str();
+        let Some(mod_val) = self.modules.get_val(path) else {
             let out = self
                 .pool
                 .core
                 .error
                 .begin_msg("expr.module", ErrorKind::Runtime, span);
-            let _ = write!(out, "unknown module '{name}'");
-            write_suggest(out, name, self.modules.loaded_names());
+            let _ = write!(out, "unknown module '{path}'");
+            write_suggest(out, path, self.modules.loaded_names());
             return Err(ErrRecorded);
         };
+
+        match spec.kind {
+            crate::bytecode::ImportOpKind::Alias(sym_id) => {
+                self.bind_import_slot(sym_id, mod_val, path, span)?;
+            }
+            crate::bytecode::ImportOpKind::Names(names) => {
+                let RVal::Obj(mod_oid) = mod_val else {
+                    unreachable!("module value must be Obj::Module");
+                };
+                for &(export_name, sym_id) in names.as_slice() {
+                    let found = {
+                        let Obj::Module { exports, .. } = self.pool.get(mod_oid) else {
+                            unreachable!("module value must be Obj::Module");
+                        };
+                        Pool::find_module_export(*exports, export_name.as_str())
+                    };
+                    if let Some(val) = found {
+                        self.bind_import_slot(sym_id, val, path, span)?;
+                    }
+                    // 型のみのエクスポート（defschema）は実行時値を持たないためスキップする。
+                }
+            }
+            crate::bytecode::ImportOpKind::Glob => {
+                let RVal::Obj(mod_oid) = mod_val else {
+                    unreachable!("module value must be Obj::Module");
+                };
+                let mark = self.pool.work.mark(&self.pool.core);
+                let mut pairs: RawVec<(crate::pool::ObjStr, RVal)> = RawVec::new();
+                let export_len = match self.pool.get(mod_oid) {
+                    Obj::Module { exports, .. } => exports.len(),
+                    _ => unreachable!("module value must be Obj::Module"),
+                };
+                for i in 0..export_len {
+                    let (ename, val) = match self.pool.get(mod_oid) {
+                        Obj::Module { exports, .. } => {
+                            let e = exports.as_slice()[i];
+                            (e.name, e.val)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if pairs
+                        .push_work(&mut self.pool.work, &mut self.pool.core, (ename, val))
+                        .is_none()
+                    {
+                        self.pool.work.rewind(&mut self.pool.core, mark);
+                        return Err(self.work_oom(span));
+                    }
+                }
+                for &(ename, val) in pairs.as_slice() {
+                    let Some(sym_id) = self.syms.get(ename.as_str()) else {
+                        continue;
+                    };
+                    if let Err(e) = self.bind_import_slot(sym_id, val, path, span) {
+                        self.pool.work.rewind(&mut self.pool.core, mark);
+                        return Err(e);
+                    }
+                }
+                self.pool.work.rewind(&mut self.pool.core, mark);
+            }
+        }
+        self.stack_push(RVal::Void, span)
+    }
+
+    fn bind_import_slot(
+        &mut self,
+        id: u32,
+        val: RVal,
+        path: &str,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
         if id < crate::bytecode::STATIC_SYM_COUNT {
+            let name = self.syms.name(id).unwrap_or("?");
             return Err(self.err_runtime_fmt(
                 "expr.module",
                 span,
-                format_args!("cannot import module '{name}': conflicts with builtin"),
+                format_args!("cannot import '{name}' from '{path}': conflicts with builtin"),
             ));
         }
         if let Some(mod_id) = self.active_module {
-            if let Some(existing) = self.modules.env(mod_id).get(id) {
-                if matches!((existing, mod_val), (RVal::Obj(a), RVal::Obj(b)) if a == b) {
-                    return self.stack_push(RVal::Void, span);
-                }
-                return Err(self.err_runtime_fmt(
-                    "expr.module",
-                    span,
-                    format_args!("cannot import module '{name}': '{name}' is already defined"),
-                ));
+            if self.modules.env(mod_id).get(id).is_some() {
+                // 型検査で同一対象の再取り込みのみ通過しているため無操作とする。
+                return Ok(());
             }
-            self.pool.retain_val(mod_val);
-            if let Err(e) = self
-                .modules
-                .set_env_slot(self.pool, mod_id, id, mod_val, span)
-            {
-                self.pool.release_val(mod_val);
+            self.pool.retain_val(val);
+            if let Err(e) = self.modules.set_env_slot(self.pool, mod_id, id, val, span) {
+                self.pool.release_val(val);
                 return Err(e);
             }
         } else {
-            if let Some(existing) = self.globals.get(id) {
-                if matches!((existing, mod_val), (RVal::Obj(a), RVal::Obj(b)) if a == b) {
-                    return self.stack_push(RVal::Void, span);
-                }
-                return Err(self.err_runtime_fmt(
-                    "expr.module",
-                    span,
-                    format_args!("cannot import module '{name}': '{name}' is already defined"),
-                ));
+            if self.globals.get(id).is_some() {
+                // 型検査で同一対象の再取り込みのみ通過しているため無操作とする。
+                return Ok(());
             }
             if self
                 .added_globals
@@ -712,14 +775,14 @@ impl Runner<'_, '_> {
             {
                 return Err(self.work_oom(span));
             }
-            self.pool.retain_val(mod_val);
-            if let Err(e) = self.globals.set(self.pool, id, mod_val, span) {
+            self.pool.retain_val(val);
+            if let Err(e) = self.globals.set(self.pool, id, val, span) {
                 self.added_globals.pop();
-                self.pool.release_val(mod_val);
+                self.pool.release_val(val);
                 return Err(e);
             }
         }
-        self.stack_push(RVal::Void, span)
+        Ok(())
     }
 
     pub(super) fn exec_export(

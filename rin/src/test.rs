@@ -67,13 +67,10 @@ pub fn run_filtered(
     filter: Option<&str>,
 ) -> TestReport {
     let mut report = TestReport::default();
-    let order = match module_order(modules) {
-        Ok(order) => order,
-        Err(error) => {
-            report.errors.push(*error);
-            return report;
-        }
-    };
+    if let Err(error) = validate_modules(modules) {
+        report.errors.push(*error);
+        return report;
+    }
     for &(source_name, source) in sources {
         let program = match parse_tests(source).and_then(split_tests) {
             Ok(program) => program,
@@ -91,14 +88,7 @@ pub fn run_filtered(
             }
             let mut alloc = HeapAllocator;
             let mut machine = Builder::new(limits, &mut alloc);
-            let mut error = None;
-            for &idx in &order {
-                let (name, source) = modules[idx];
-                if let Err(e) = machine.load_module(name, source) {
-                    error = Some(e);
-                    break;
-                }
-            }
+            let mut error = machine.load_modules(modules).err();
             let failures = if error.is_none() {
                 let (failures, result) = machine.run_test(&program.setup, &test.body);
                 error = result.err();
@@ -319,10 +309,30 @@ fn validate(root: &Expr, in_test: bool, bound: u8) -> Result<(), Error> {
     Ok(())
 }
 
-fn module_order(modules: &[(&str, &str)]) -> Result<Vec<usize>, Box<SourceError>> {
+fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
     let mut names = BTreeMap::new();
     let mut dependencies = Vec::new();
     for (i, &(name, source)) in modules.iter().enumerate() {
+        if !crate::lexer::is_valid_module_path(name) {
+            return Err(Box::new(SourceError {
+                source: name.into(),
+                error: Error::parse(
+                    "test.modules",
+                    Span::default(),
+                    format!("invalid module path '{name}'"),
+                ),
+            }));
+        }
+        if crate::lexer::is_builtin_module_path(name) {
+            return Err(Box::new(SourceError {
+                source: name.into(),
+                error: Error::parse(
+                    "test.modules",
+                    Span::default(),
+                    format!("cannot load module with reserved 'rin:' prefix '{name}'"),
+                ),
+            }));
+        }
         if names.insert(name, i).is_some() {
             return Err(Box::new(SourceError {
                 source: name.into(),
@@ -335,57 +345,96 @@ fn module_order(modules: &[(&str, &str)]) -> Result<Vec<usize>, Box<SourceError>
                 error,
             })
         })?;
-        let mut work: Vec<_> = ast.exprs().iter().collect();
         let mut imports = Vec::new();
-        while let Some(expr) = work.pop() {
-            if let ExprKind::Import { name } = &expr.kind {
-                imports.push((name.as_str().to_owned(), expr.span));
-            }
-            children(expr, &mut work);
-        }
-        dependencies.push(imports);
-    }
-    let mut order = Vec::new();
-    let mut done = BTreeSet::new();
-    while order.len() < modules.len() {
-        let before = order.len();
-        for (i, deps) in dependencies.iter().enumerate() {
-            if done.contains(&i) {
-                continue;
-            }
-            for (name, at) in deps {
-                if !names.contains_key(name.as_str()) {
+        let mut seen_non_import = false;
+        for expr in ast.exprs() {
+            if let ExprKind::Import(imp) = &expr.kind {
+                if seen_non_import {
                     return Err(Box::new(SourceError {
-                        source: modules[i].0.into(),
+                        source: name.into(),
                         error: Error::parse(
-                            "test.modules",
-                            *at,
-                            format!("missing module '{name}'"),
+                            "expr.module",
+                            expr.span,
+                            "import declarations must appear at the top of the file",
                         ),
                     }));
                 }
-            }
-            if deps
-                .iter()
-                .all(|(name, _)| done.contains(&names[name.as_str()]))
-            {
-                done.insert(i);
-                order.push(i);
+                imports.push((
+                    imp.as_ref().path.as_str().to_owned(),
+                    imp.as_ref().path_span,
+                ));
+            } else {
+                seen_non_import = true;
             }
         }
-        if order.len() == before {
-            let i = (0..modules.len()).find(|i| !done.contains(i)).unwrap();
+        dependencies.push(imports);
+    }
+    let mut sorted_indices: Vec<usize> = (0..modules.len()).collect();
+    sorted_indices.sort_unstable_by(|&a, &b| modules[a].0.as_bytes().cmp(modules[b].0.as_bytes()));
+
+    for &i in &sorted_indices {
+        for (dep, at) in &dependencies[i] {
+            if crate::lexer::is_builtin_module_path(dep) {
+                return Err(Box::new(SourceError {
+                    source: modules[i].0.into(),
+                    error: Error::parse(
+                        "test.modules",
+                        *at,
+                        format!("unknown builtin module '{dep}'"),
+                    ),
+                }));
+            }
+            if !names.contains_key(dep.as_str()) {
+                return Err(Box::new(SourceError {
+                    source: modules[i].0.into(),
+                    error: Error::parse("test.modules", *at, format!("missing module '{dep}'")),
+                }));
+            }
+        }
+    }
+
+    let mut done = BTreeSet::new();
+    for _ in 0..modules.len() {
+        let picked = sorted_indices.iter().copied().find(|&i| {
+            !done.contains(&i)
+                && dependencies[i]
+                    .iter()
+                    .all(|(dep, _)| done.contains(&names[dep.as_str()]))
+        });
+        if let Some(i) = picked {
+            done.insert(i);
+        } else {
+            let mut cur = sorted_indices
+                .iter()
+                .copied()
+                .find(|i| !done.contains(i))
+                .unwrap();
+            let mut trail: Vec<(usize, Span)> = Vec::new();
+            let cycle_start = loop {
+                if let Some(pos) = trail.iter().position(|&(node, _)| node == cur) {
+                    break pos;
+                }
+                let (dep, span) = dependencies[cur]
+                    .iter()
+                    .find(|(dep, _)| !done.contains(&names[dep.as_str()]))
+                    .unwrap();
+                trail.push((cur, *span));
+                cur = names[dep.as_str()];
+            };
+            let (cyc_mod, cyc_span) = trail[cycle_start];
+            let mut path_str = String::from("cyclic module imports: ");
+            for &(node, _) in &trail[cycle_start..] {
+                path_str.push_str(modules[node].0);
+                path_str.push_str(" -> ");
+            }
+            path_str.push_str(modules[cyc_mod].0);
             return Err(Box::new(SourceError {
-                source: modules[i].0.into(),
-                error: Error::parse(
-                    "test.modules",
-                    dependencies[i][0].1,
-                    "cyclic module imports",
-                ),
+                source: modules[cyc_mod].0.into(),
+                error: Error::parse("test.modules", cyc_span, path_str),
             }));
         }
     }
-    Ok(order)
+    Ok(())
 }
 
 pub(crate) fn validate_source(source: &str) -> Result<(), Error> {

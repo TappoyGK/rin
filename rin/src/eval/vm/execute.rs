@@ -406,9 +406,9 @@ impl Runner<'_, '_> {
                         let span = chunk.spans[ip - 1];
                         return Err(self.err_runtime("expr.match", span, "non-exhaustive match"));
                     }
-                    Op::Import(id) => {
+                    Op::Import(idx) => {
                         let span = chunk.spans[ip - 1];
-                        self.exec_import(id, span)?;
+                        self.exec_import(chunk, idx, span)?;
                     }
                     Op::Export(idx) => {
                         let span = chunk.spans[ip - 1];

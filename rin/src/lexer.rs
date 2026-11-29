@@ -906,6 +906,44 @@ pub(crate) fn is_keyword(name: &str) -> bool {
     )
 }
 
+/// モジュールパスの接頭辞・各セグメントおよび別名の字句規則（ASCII 小文字始まり、小文字・数字・`_` のみ）。
+pub(crate) fn is_valid_module_segment(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    first.is_ascii_lowercase()
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// モジュールパスの完全文法 `[接頭辞:]セグメント(/セグメント)*` を検証する。
+pub(crate) fn is_valid_module_path(s: &str) -> bool {
+    let rest = if let Some((prefix, after)) = s.split_once(':') {
+        if !is_valid_module_segment(prefix) || after.contains(':') {
+            return false;
+        }
+        after
+    } else {
+        s
+    };
+    !rest.is_empty() && rest.split('/').all(is_valid_module_segment)
+}
+
+/// 組み込みモジュール専用の予約接頭辞 `rin:` で始まるかを判定する。
+#[inline]
+pub(crate) fn is_builtin_module_path(s: &str) -> bool {
+    s.starts_with("rin:")
+}
+
+/// 有効なモジュールパスから末尾セグメントを取り出す。
+#[inline]
+pub(crate) fn module_path_tail(s: &str) -> &str {
+    let rest = s.split_once(':').map_or(s, |(_, r)| r);
+    rest.rsplit_once('/').map_or(rest, |(_, tail)| tail)
+}
+
 pub(crate) fn named_char(name: &[u8]) -> Option<char> {
     match name {
         b"nul" => Some('\0'),

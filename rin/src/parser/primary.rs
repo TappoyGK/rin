@@ -401,10 +401,11 @@ impl Parser<'_, '_, '_> {
             ));
         }
 
-        // 先頭が '.' や '[' に続かない識別子の場合は特殊形式を確認する。
+        // 非予約語の識別子は '.' や隣接 '[' に続かない場合のみ特殊形式を確認する。
+        // '.' や隣接 '[' が続く場合でも、先頭が予約語（特殊形式）なら特殊形式として読む。
         let special = if let WorkTokenKind::Ident(head) = self.peek().kind {
             let next_tok = self.peek_next()?;
-            let is_plain_head = !matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
+            let is_plain_head = (!matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
                 && !matches!(
                     next_tok,
                     Some(WorkToken {
@@ -412,7 +413,8 @@ impl Parser<'_, '_, '_> {
                         attached: true,
                         ..
                     })
-                );
+                ))
+                || crate::lexer::is_keyword(head.as_str());
             if is_plain_head { Some(head) } else { None }
         } else {
             None
@@ -464,12 +466,8 @@ impl Parser<'_, '_, '_> {
                 }
                 "import" => {
                     self.advance()?; // import
-                    let (name, _) = self.expect_binding_ident("module name")?;
-                    self.expect(WorkTokenKind::RParen, "')'")?;
-                    return Ok(NextStep::HaveExpr(
-                        Expr::new(start, ExprKind::Import { name }),
-                        1,
-                    ));
+                    let expr = self.parse_import(start)?;
+                    return Ok(NextStep::HaveExpr(expr, 1));
                 }
                 "export" => {
                     self.advance()?; // export

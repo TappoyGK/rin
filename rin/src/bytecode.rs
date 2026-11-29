@@ -136,6 +136,19 @@ pub(crate) struct ChunkExtra {
     pub template_spans: RawVec<RawVec<Span>>,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ImportOpKind {
+    Alias(u32),
+    Names(RawVec<(RawStr, u32)>),
+    Glob,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ImportOp {
+    pub path: RawStr,
+    pub kind: ImportOpKind,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Chunk {
     pub local_count: u32,
@@ -147,6 +160,7 @@ pub(crate) struct Chunk {
     pub structs: RawVec<StructDesc>,
     pub patterns: RawVec<Pattern>,
     pub protos: RawVec<FnProtoPtr>,
+    pub import_specs: RawVec<ImportOp>,
     pub export_lists: RawVec<RawVec<RawStr>>,
     pub splice_masks: RawVec<RawVec<u8>>,
     pub extra: Option<NonNull<ChunkExtra>>,
@@ -266,6 +280,17 @@ impl Chunk {
     ) -> Option<u32> {
         let idx = self.protos.len() as u32;
         pool.push_code(region, &mut self.protos, proto)?;
+        Some(idx)
+    }
+
+    pub fn add_import_spec(
+        &mut self,
+        pool: &mut Pool<'_>,
+        region: CodeRegion,
+        spec: ImportOp,
+    ) -> Option<u32> {
+        let idx = self.import_specs.len() as u32;
+        pool.push_code(region, &mut self.import_specs, spec)?;
         Some(idx)
     }
 
@@ -490,6 +515,7 @@ impl Chunk {
             structs,
             patterns,
             protos,
+            import_specs: RawVec::new(),
             export_lists,
             splice_masks,
             extra,

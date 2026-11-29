@@ -4,6 +4,7 @@
 
 mod datum;
 mod frames;
+mod import;
 mod pattern;
 mod primary;
 mod resume;

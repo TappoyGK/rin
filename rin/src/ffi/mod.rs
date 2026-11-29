@@ -14,6 +14,7 @@ use crate::value_ref::Val;
 mod error;
 mod eval;
 mod handles;
+mod modules;
 #[cfg(feature = "std-value")]
 mod schema;
 mod value;
@@ -24,6 +25,7 @@ pub use error::{RinError, RinErrorKind};
 pub use eval::*;
 pub use handles::RinValue;
 use handles::{CAllocator, HandleSlot, RinState, ValueHandles};
+pub use modules::*;
 #[cfg(feature = "std-value")]
 pub use schema::*;
 pub use value::*;

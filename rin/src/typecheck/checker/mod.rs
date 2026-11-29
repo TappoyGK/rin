@@ -4,8 +4,8 @@
 //! 型検査全体が成功した後にのみ確定済みの型定義・シグネチャを `PermArena` へ書き込む。
 
 use crate::ast::{
-    Datum, DatumKind, DatumTypePat, DefSchemaExpr, Expr, ExprKind, MatchArm, Pattern, SchemaBody,
-    TypeExpr, TypeExprKind,
+    Datum, DatumKind, DatumTypePat, DefSchemaExpr, Expr, ExprKind, ImportExpr, ImportKind,
+    MatchArm, Pattern, SchemaBody, TypeExpr, TypeExprKind,
 };
 use crate::bytecode::BuiltinId;
 use crate::error::{ErrRecorded, ErrorKind, Span};
@@ -15,11 +15,12 @@ mod commit;
 mod decls;
 mod expr;
 mod expr_forms;
+mod imports;
 mod match_expr;
 
 use super::types::{
-    FnSig, ModuleTypeEnv, SchemaKind, TY_DATUM, TY_TEXT, TypeEnv, TypeId, ValBinding,
-    is_builtin_type_name,
+    BindingOrigin, FnSig, ModuleTypeEnv, SchemaId, SchemaKind, TY_DATUM, TY_TEXT, TypeEnv, TypeId,
+    ValBinding, is_builtin_type_name,
 };
 use super::work_types::{
     LocalSchemaDef, LocalSchemaKind, LocalVariantCase, TYPECHECK_WORK_MULTIPLIER, WTY_BOOL,
@@ -97,9 +98,15 @@ pub(crate) struct TypeChecker<'a, 'alloc> {
     local_defs: RawVec<LocalDefInfo>,
     /// 定義順の `defn` 一覧。
     local_defns: RawVec<LocalDefnInfo>,
-    /// `import` されたモジュール名 -> `TypeEnv.module_slots` インデックス。
-    imported_modules: RawMap<RawStr, u32>,
+    /// `import` されたモジュール別名 -> (`TypeEnv.module_slots` インデックス, 位置)。
+    imported_modules: RawMap<RawStr, (u32, Span)>,
     local_imports: RawVec<(RawStr, u32, Span)>,
+    /// 非修飾 `import` された値束縛 -> (`ValBinding`, `mod_slot`, 位置)。
+    imported_vals: RawMap<RawStr, (ValBinding, u32, Span)>,
+    imported_val_list: RawVec<(RawStr, ValBinding, u32, Span)>,
+    /// 非修飾 `import` された型束縛 -> (`SchemaId`, `mod_slot`, 位置)。
+    imported_types: RawMap<RawStr, (SchemaId, u32, Span)>,
+    imported_type_list: RawVec<(RawStr, SchemaId, u32, Span)>,
     /// ブロックスコープの変数スタック（`let` / `fn` / `defn` / `match`）。
     scopes: RawVec<ScopeBinding>,
     /// `export` で指定された名前一覧。
@@ -134,6 +141,10 @@ pub(crate) fn check_program_work<'a, 'alloc>(
         local_defns: RawVec::new(),
         imported_modules: RawMap::new(),
         local_imports: RawVec::new(),
+        imported_vals: RawMap::new(),
+        imported_val_list: RawVec::new(),
+        imported_types: RawMap::new(),
+        imported_type_list: RawVec::new(),
         scopes: RawVec::new(),
         explicit_exports: RawVec::new(),
         has_export: false,
@@ -178,6 +189,10 @@ pub(crate) fn resolve_type_expr_perm<'a, 'alloc>(
         local_defns: RawVec::new(),
         imported_modules: RawMap::new(),
         local_imports: RawVec::new(),
+        imported_vals: RawMap::new(),
+        imported_val_list: RawVec::new(),
+        imported_types: RawMap::new(),
+        imported_type_list: RawVec::new(),
         scopes: RawVec::new(),
         explicit_exports: RawVec::new(),
         has_export: false,
@@ -221,10 +236,11 @@ impl<'a> TypeChecker<'a, '_> {
             }
         }
 
-        // 1. import / export の凍結検査と import の収集
+        // 1. import / export の凍結検査、先頭固定検査、および import の収集
+        let mut seen_non_import = false;
         for expr in exprs {
             match expr.kind {
-                ExprKind::Import { name } => {
+                ExprKind::Import(imp) => {
                     if self.opts.frozen {
                         return Err(self.core.err_str(
                             "env.frozen",
@@ -233,34 +249,15 @@ impl<'a> TypeChecker<'a, '_> {
                             "cannot use import in frozen environment",
                         ));
                     }
-                    let Some((slot_idx, _)) = self.env.lookup_module(name.as_str()) else {
-                        use std::fmt::Write as _;
-                        let out =
-                            self.core
-                                .error
-                                .begin_msg("expr.module", ErrorKind::Runtime, expr.span);
-                        let _ = write!(out, "unknown module '{}'", name.as_str());
-                        crate::diagnostic::write_suggest(
-                            out,
-                            name.as_str(),
-                            self.env.iter_module_names(),
-                        );
-                        return Err(ErrRecorded);
-                    };
-                    let h = fnv1a_bytes(name.as_bytes());
-                    if self
-                        .imported_modules
-                        .insert_work(self.work, self.core, h, name, slot_idx, |a, b| {
-                            a.as_str() == b.as_str()
-                        })
-                        .is_none()
-                        || self
-                            .local_imports
-                            .push_work(self.work, self.core, (name, slot_idx, expr.span))
-                            .is_none()
-                    {
-                        return Err(oom(self.core, expr.span));
+                    if seen_non_import {
+                        return Err(self.core.err_str(
+                            "expr.module",
+                            ErrorKind::Parse,
+                            expr.span,
+                            "import declarations must appear at the top of the file",
+                        ));
                     }
+                    self.process_import(imp.as_ref(), expr.span)?;
                 }
                 ExprKind::Export { .. } if self.opts.frozen => {
                     return Err(self.core.err_str(
@@ -270,7 +267,9 @@ impl<'a> TypeChecker<'a, '_> {
                         "cannot use export in frozen environment",
                     ));
                 }
-                _ => {}
+                _ => {
+                    seen_non_import = true;
+                }
             }
         }
 

@@ -4,6 +4,54 @@ use std::fmt::Write;
 use super::*;
 
 impl EnvState<'_> {
+    pub(super) fn record_bind_conflict(&mut self, name: &str) {
+        if let Some((mod_slot, imp_span)) = self.type_env.lookup_root_import_entry(name) {
+            let mpath = self
+                .type_env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            self.pool.core.err_fmt(
+                "expr.def",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!(
+                    "'{name}' conflicts with module alias for '{mpath}' imported at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            );
+            return;
+        }
+        if let Some((
+            _,
+            crate::typecheck::BindingOrigin::Imported {
+                mod_slot,
+                span: imp_span,
+            },
+        )) = self.type_env.lookup_root_val_entry(name)
+        {
+            let mpath = self
+                .type_env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            self.pool.core.err_fmt(
+                "expr.def",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!(
+                    "'{name}' conflicts with symbol imported from '{mpath}' at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            );
+            return;
+        }
+        self.pool.core.err_fmt(
+            "expr.def",
+            ErrorKind::Runtime,
+            Span::default(),
+            format_args!("'{name}' is already defined"),
+        );
+    }
+
     pub(super) fn value_ref(&self, v: Val) -> ValueRef<'_> {
         ValueRef::new(v.0, &self.pool)
     }
@@ -101,15 +149,6 @@ impl EnvState<'_> {
             );
             return Err(self.pool.core.error.as_ref());
         }
-        if self.modules.get_val(name).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("cannot bind '{name}': conflicts with loaded module '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
-        }
         let Some(id) = self.syms.intern(&mut self.pool, name) else {
             self.pool.core.err_str(
                 "eval.limits",
@@ -129,12 +168,7 @@ impl EnvState<'_> {
             return Err(self.pool.core.error.as_ref());
         }
         if self.globals.get(id).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("'{name}' is already defined"),
-            );
+            self.record_bind_conflict(name);
             return Err(self.pool.core.error.as_ref());
         }
         let mark = self.pool.work.mark(&self.pool.core);
@@ -193,15 +227,6 @@ impl EnvState<'_> {
             );
             return Err(self.pool.core.error.as_ref());
         }
-        if self.modules.get_val(name).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("cannot bind '{name}': conflicts with loaded module '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
-        }
         let Some(id) = self.syms.intern(&mut self.pool, name) else {
             self.pool.core.err_str(
                 "eval.limits",
@@ -221,12 +246,7 @@ impl EnvState<'_> {
             return Err(self.pool.core.error.as_ref());
         }
         if self.globals.get(id).is_some() {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("'{name}' is already defined"),
-            );
+            self.record_bind_conflict(name);
             return Err(self.pool.core.error.as_ref());
         }
         let mark = self.pool.work.mark(&self.pool.core);
@@ -1056,6 +1076,14 @@ impl Builder<'_> {
     /// モジュールを読み込み、失敗時は借用エラー [`ErrorRef`] を返す。
     pub fn load_module_ref(&mut self, name: &str, source: &str) -> Result<(), ErrorRef<'_>> {
         match self.inner.load_module_inner(name, source) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self.inner.pool.core.error.as_ref()),
+        }
+    }
+
+    /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（システムヒープ不使用）。
+    pub fn load_modules_ref(&mut self, modules: &[(&str, &str)]) -> Result<(), ErrorRef<'_>> {
+        match self.inner.load_modules_inner(modules) {
             Ok(()) => Ok(()),
             Err(_) => Err(self.inner.pool.core.error.as_ref()),
         }

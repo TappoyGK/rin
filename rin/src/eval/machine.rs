@@ -48,6 +48,12 @@ impl<'a> Builder<'a> {
         self.inner.load_module(name, source)
     }
 
+    /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする。
+    #[cfg(feature = "std-value")]
+    pub fn load_modules(&mut self, modules: &[(&str, &str)]) -> Result<(), Error> {
+        self.inner.load_modules(modules)
+    }
+
     /// 読み込み段階の環境でソースを評価する（`def`・`defn`・`import` 等を許可する）。
     #[cfg(feature = "std-value")]
     pub fn eval(&mut self, source: &str) -> Result<Value, Error> {
@@ -240,14 +246,6 @@ impl<'a> EnvState<'a> {
                 format!("cannot bind reserved keyword '{name}'"),
             ));
         }
-        if self.modules.get_val(name).is_some() {
-            return Err(Error::new(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format!("cannot bind '{name}': conflicts with loaded module '{name}'"),
-            ));
-        }
         let Some(id) = self.syms.intern(&mut self.pool, name) else {
             return Err(Error::new(
                 "eval.limits",
@@ -265,12 +263,8 @@ impl<'a> EnvState<'a> {
             ));
         }
         if self.globals.get(id).is_some() {
-            return Err(Error::new(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format!("'{name}' is already defined"),
-            ));
+            self.record_bind_conflict(name);
+            return Err(self.pool.core.error.to_owned_error());
         }
         let rval = self
             .pool

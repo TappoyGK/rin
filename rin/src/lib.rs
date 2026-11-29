@@ -10,6 +10,7 @@ mod eval;
 pub mod ffi;
 #[cfg(feature = "std-value")]
 pub mod fmt;
+pub mod imports;
 mod lexer;
 pub mod math;
 #[allow(dead_code)]
@@ -34,6 +35,12 @@ pub use error::{ErrorKind, ErrorRef, Limits, Span};
 pub use eval::{Builder, Machine, TypeArg};
 #[cfg(feature = "std-value")]
 pub use eval::{eval_with, eval_with_allocator};
+pub use imports::{
+    ImportKindRef, ImportNameRef, ImportNamesIter, ImportParseError, ImportRef, ImportsIter,
+    parse_imports_iter,
+};
+#[cfg(feature = "std-value")]
+pub use imports::{ImportSpec, ImportSpecKind, parse_imports};
 pub use math::MathFma;
 pub use mem::{MemoryConfig, RegionConfig};
 #[cfg(feature = "std-value")]

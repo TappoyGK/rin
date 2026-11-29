@@ -116,6 +116,31 @@ pub struct Param {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct ImportName {
+    pub name: RawStr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ImportKind {
+    /// `(import mod_path)` — パスの末尾セグメントをモジュール別名として束縛
+    Tail { alias: RawStr },
+    /// `(import mod_path as alias)` — 指定別名をモジュール別名として束縛
+    Alias { alias: RawStr, alias_span: Span },
+    /// `(import mod_path (name ...))` — 列挙した公開シンボルを非修飾束縛（1 個以上）
+    Names(RawVec<ImportName>),
+    /// `(import mod_path as *)` — 全公開シンボルを非修飾束縛
+    Glob,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ImportExpr {
+    pub path: RawStr,
+    pub path_span: Span,
+    pub kind: ImportKind,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct DefExpr {
     pub name: RawStr,
     #[allow(dead_code)]
@@ -205,9 +230,7 @@ pub enum ExprKind {
     },
     Def(WorkBox<DefExpr>),
     DefSchema(#[allow(dead_code)] WorkBox<DefSchemaExpr>),
-    Import {
-        name: RawStr,
-    },
+    Import(WorkBox<ImportExpr>),
     Export {
         names: RawVec<RawStr>,
     },

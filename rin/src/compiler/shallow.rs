@@ -58,12 +58,51 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let n_idx = self.intern_sym(name.as_str(), span)?;
                     self.emit(Op::DefFn(n_idx, p_idx), span)?;
                 }
-                ExprKind::Import { name } => {
+                ExprKind::Import(imp) => {
                     if self.frozen {
                         return Err(self.fail_decl("import", span));
                     }
                     self.push_tick_span(span)?;
-                    let idx = self.intern_sym(name.as_str(), span)?;
+                    let imp = imp.as_ref();
+                    let region = self.current_region();
+                    let Some(path) = self.pool.alloc_code_str(region, imp.path.as_str()) else {
+                        return Err(self.fail_oom(span));
+                    };
+                    let kind = match imp.kind {
+                        crate::ast::ImportKind::Tail { alias }
+                        | crate::ast::ImportKind::Alias { alias, .. } => {
+                            let sym_id = self.intern_sym(alias.as_str(), span)?;
+                            crate::bytecode::ImportOpKind::Alias(sym_id)
+                        }
+                        crate::ast::ImportKind::Names(names) => {
+                            let mut list = RawVec::new();
+                            for &item in names.as_slice() {
+                                let Some(raw) =
+                                    self.pool.alloc_code_str(region, item.name.as_str())
+                                else {
+                                    return Err(self.fail_oom(item.span));
+                                };
+                                let sym_id = self.intern_sym(item.name.as_str(), item.span)?;
+                                if self
+                                    .pool
+                                    .push_code(region, &mut list, (raw, sym_id))
+                                    .is_none()
+                                {
+                                    return Err(self.fail_oom(item.span));
+                                }
+                            }
+                            crate::bytecode::ImportOpKind::Names(list)
+                        }
+                        crate::ast::ImportKind::Glob => crate::bytecode::ImportOpKind::Glob,
+                    };
+                    let top = self.scopes.last_mut().unwrap();
+                    let Some(idx) = top.chunk.add_import_spec(
+                        self.pool,
+                        region,
+                        crate::bytecode::ImportOp { path, kind },
+                    ) else {
+                        return Err(self.fail_oom(span));
+                    };
                     self.emit(Op::Import(idx), span)?;
                 }
                 ExprKind::Export { names } => {
