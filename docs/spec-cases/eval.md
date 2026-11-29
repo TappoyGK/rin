@@ -699,7 +699,7 @@ game.HitResult
 
 ### eval-034 未許可環境でも局所束縛や引用識別子・文字列は許可を要求しない
 
-主根拠：`[env.permissions]`
+主根拠：`[env.permission-denied]`
 
 **入力：**
 

@@ -154,8 +154,9 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
     assert_eq!(err.kind(), ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.module");
     assert_eq!(err.at(), Span::default());
+    let imported_msg = err.message().to_owned();
 
-    // 許可あり・一度も import していない凍結環境でも call_in_ref("rin:io", ...) は [expr.module]
+    // 許可あり・一度も import していない凍結環境でも call_in_ref("rin:io", ...) は同一メッセージの [expr.module]
     let mut alloc2 = HeapAllocator;
     let b2 = Builder::new(
         Config {
@@ -169,6 +170,7 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
     assert_eq!(err.kind(), ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.module");
     assert_eq!(err.at(), Span::default());
+    assert_eq!(err.message(), imported_msg);
 }
 
 #[test]
