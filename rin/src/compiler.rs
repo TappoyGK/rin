@@ -553,6 +553,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         alias: &str,
         field: &str,
     ) -> Option<crate::permissions::RinMathExport> {
+        let export = crate::permissions::lookup_rin_math_export(field)?;
         if self.has_lexical_binding(alias) {
             return None;
         }
@@ -584,11 +585,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         {
             is_rin_math = true;
         }
-        if is_rin_math {
-            crate::permissions::lookup_rin_math_export(field)
-        } else {
-            None
-        }
+        if is_rin_math { Some(export) } else { None }
     }
 
     #[cold]

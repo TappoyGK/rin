@@ -173,13 +173,16 @@ fn rin_math_first_class_values_and_typechecking() {
         .collect();
     assert_eq!(sq, vec![2.0, 3.0]);
 
-    // 型不一致・引数個数誤りは型エラー
+    // 型不一致・引数個数誤りは [expr.call] の型エラー
     let err = b.eval_ref("(math.sin 1)").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Type);
+    assert_eq!(err.rule(), "expr.call");
     let err = b.eval_ref("(math.sin 1.0 2.0)").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Type);
+    assert_eq!(err.rule(), "expr.call");
     let err = b.eval_ref("(math.pi 1.0)").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Type);
+    assert_eq!(err.rule(), "expr.call");
 
     // 存在しないシンボル参照・列挙は [expr.module] 型エラー＋公開一覧ヒント
     let err = b.eval_ref("math.tan").unwrap_err();
