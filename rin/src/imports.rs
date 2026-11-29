@@ -256,6 +256,7 @@ impl<'a> Iterator for ImportsIter<'a> {
         let mut probe = self.scanner;
         probe.bump_byte(); // (
         probe.skip_ws_and_comments();
+        let head_span = probe.span();
         let Some((head, _)) = probe.read_ident() else {
             self.done = true;
             return None;
@@ -263,6 +264,15 @@ impl<'a> Iterator for ImportsIter<'a> {
         if head != "import" {
             self.done = true;
             return None;
+        }
+        if probe.peek() == Some(b'\'') {
+            self.done = true;
+            return Some(Err(ImportParseError::new(
+                "src.ident",
+                ErrorKind::Lex,
+                head_span,
+                "single quote '\\'' is not allowed in identifier",
+            )));
         }
         // 確定したので `(` と `import` を消費する。
         self.scanner = probe;
@@ -468,6 +478,14 @@ impl<'a> ImportsIter<'a> {
                         "expected ')', 'as', or '(' in import",
                     ));
                 };
+                if self.scanner.peek() == Some(b'\'') {
+                    return Err(ImportParseError::new(
+                        "src.ident",
+                        ErrorKind::Lex,
+                        kw_span,
+                        "single quote '\\'' is not allowed in identifier",
+                    ));
+                }
                 if kw != "as" {
                     return Err(ImportParseError::new(
                         "expr.module",

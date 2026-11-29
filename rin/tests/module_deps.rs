@@ -159,6 +159,8 @@ fn path_validation_and_rin_prefix_reservation() {
         "(import a')",
         "(import a as b')",
         "(import a (b'))",
+        "(import a as' b)",
+        "(import' a)",
         "(import ./a)",
         "(import .a)",
         "(import.a)",
