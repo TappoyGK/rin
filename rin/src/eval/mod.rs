@@ -208,6 +208,17 @@ impl ModuleTable {
         (0..names.len()).filter_map(move |i| vals[i].map(|_| names[i].as_str()))
     }
 
+    /// 候補提示用のモジュール名一覧（未登録の許可済み組み込みモジュールも含む）。
+    pub(super) fn loaded_names_with_permissions(
+        &self,
+        permissions: Permissions,
+    ) -> impl Iterator<Item = &str> {
+        let pending_io = (permissions.is_enabled(Permission::Io)
+            && self.get_val(Permission::Io.module_path()).is_none())
+        .then_some(Permission::Io.module_path());
+        self.loaded_names().chain(pending_io)
+    }
+
     pub(super) fn ensure_module(
         &mut self,
         pool: &mut Pool<'_>,

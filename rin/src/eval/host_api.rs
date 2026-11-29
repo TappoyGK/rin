@@ -697,7 +697,11 @@ impl EnvState<'_> {
                     .error
                     .begin_msg("expr.module", ErrorKind::Runtime, Span::default());
             let _ = write!(out, "unknown module '{mod_name}'");
-            write_suggest(out, mod_name, self.modules.loaded_names());
+            write_suggest(
+                out,
+                mod_name,
+                self.modules.loaded_names_with_permissions(self.permissions),
+            );
             return Err(self.pool.core.error.as_ref());
         };
         let Obj::Module { exports, .. } = *self.pool.get(mod_id) else {

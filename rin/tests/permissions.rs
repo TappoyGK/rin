@@ -171,6 +171,23 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
     assert_eq!(err.rule(), "expr.module");
     assert_eq!(err.at(), Span::default());
     assert_eq!(err.message(), imported_msg);
+
+    // 未知の rin: 名に対する候補提示も、事前評価の有無によらず一致する
+    let foo_msg_after_eval = m
+        .call_in_ref("rin:foo", "f", &[])
+        .unwrap_err()
+        .message()
+        .to_owned();
+    let foo_msg_fresh = m2
+        .call_in_ref("rin:foo", "f", &[])
+        .unwrap_err()
+        .message()
+        .to_owned();
+    assert_eq!(foo_msg_fresh, foo_msg_after_eval);
+    assert!(
+        foo_msg_fresh.contains("did you mean 'rin:io'?"),
+        "msg: {foo_msg_fresh}"
+    );
 }
 
 #[test]

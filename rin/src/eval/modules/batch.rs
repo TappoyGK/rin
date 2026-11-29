@@ -406,7 +406,7 @@ impl EnvState<'_> {
                         modules
                             .iter()
                             .map(|(k, _)| *k)
-                            .chain(self.modules.loaded_names()),
+                            .chain(self.modules.loaded_names_with_permissions(self.permissions)),
                     );
                     self.pool.core.error.resolve_module(Some(mname));
                     return Err(ErrRecorded);
