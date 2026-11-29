@@ -210,6 +210,28 @@ fn ident_boundary_zero_heap_and_c_ffi() {
         b.release_val(v);
     }
 
+    // パターンの `'ident` でもリテラル語 7 種を構文エラーとして拒否する
+    for lit in ["true", "false", "none", "inf", "nan", "-inf", "-nan"] {
+        let src = format!("(match 'a ('{lit} 1) (_ 0))");
+        let err = b
+            .eval_ref(&src)
+            .expect_err(&format!("pattern ''{lit} should be rejected"));
+        assert_eq!(err.kind(), ErrorKind::Parse, "pattern: '{lit}");
+        assert_eq!(err.rule(), "src.syntax", "pattern: '{lit}");
+        assert_eq!(
+            err.message(),
+            "expected identifier after ''' in pattern",
+            "pattern: '{lit}"
+        );
+    }
+    for ok_ident in ["_1", "-info", "-nanx", "if"] {
+        let src = format!("(match '{ok_ident} ('{ok_ident} 1) (_ 0))");
+        let v = b
+            .eval_ref(&src)
+            .unwrap_or_else(|e| panic!("pattern ''{ok_ident} should succeed: {e}"));
+        assert_eq!(v.as_int(), Some(1), "pattern: '{ok_ident}");
+    }
+
     // C FFI: rin_ident
     let default_alloc = RinAllocator {
         ctx: ptr::null_mut(),
