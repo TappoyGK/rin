@@ -54,6 +54,10 @@ impl EnvState<'_> {
                 format_args!("module '{name}' is already loaded"),
             ));
         }
+        if let Err(e) = self.ensure_enabled_builtin_modules() {
+            self.pool.core.error.resolve_module(Some(name));
+            return Err(e);
+        }
         let mod_id = match self.modules.ensure_module(&mut self.pool, name) {
             Ok(id) => id,
             Err(e) => {
@@ -193,6 +197,29 @@ impl EnvState<'_> {
         args: &[Value],
         frozen: bool,
     ) -> Result<Value, Error> {
+        if let Some(perm) = builtin_module_permission(mod_name) {
+            if !self.permissions.is_enabled(perm) {
+                let out = self.pool.core.error.begin_msg(
+                    "env.permission-denied",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                );
+                let _ = write!(
+                    out,
+                    "`{mod_name}.{fn_name}` belongs to `{mod_name}`, which is not enabled in this environment"
+                );
+                return Err(self.pool.core.error.to_owned_error());
+            }
+            if self.modules.get_val(mod_name).is_none() {
+                let out = self.pool.core.error.begin_msg(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                );
+                let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                return Err(self.pool.core.error.to_owned_error());
+            }
+        }
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
             let out =
                 self.pool

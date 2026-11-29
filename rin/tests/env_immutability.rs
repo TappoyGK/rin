@@ -2,12 +2,12 @@
 //! および失敗時の束縛取り消しの網羅テスト。
 #![cfg(feature = "std-value")]
 
-use rin::{ArenaAllocator, Builder, ErrorKind, HeapAllocator, Limits, Value};
+use rin::{ArenaAllocator, Builder, Config, ErrorKind, HeapAllocator, Limits, Value};
 
 #[test]
 fn eval_with_is_strictly_lexical_for_functions_and_closures() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.eval(
         r#"
         (def x 1)
@@ -97,7 +97,7 @@ fn eval_with_is_strictly_lexical_for_functions_and_closures() {
 #[test]
 fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     // def / defn / bind の重複定義
     b.eval("(def a 1) (defn f () -> i64 2)").unwrap();
@@ -203,7 +203,7 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
 #[test]
 fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.load_module("lib", "(def k 9) (export k)").unwrap();
     b.eval("(def keep 7)").unwrap();
     let baseline = b.live_bytes();
@@ -236,9 +236,12 @@ fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
     // ステップ上限超過でも取り消される
     let mut alloc2 = HeapAllocator;
     let mut b2 = Builder::new(
-        Limits {
-            steps: 3,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                steps: 3,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc2,
     );
@@ -252,9 +255,12 @@ fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
     let mut buf = vec![0u8; 64 * 1024];
     let mut arena = ArenaAllocator::new(&mut buf);
     let mut b3 = Builder::new(
-        Limits {
-            memory_bytes: 16 * 1024,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                memory_bytes: 16 * 1024,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut arena,
     );
@@ -274,7 +280,7 @@ fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
 #[test]
 fn eval_with_many_bindings_last_wins_hints_and_no_leak() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.eval("(defn sq ((n i64)) -> i64 (* n n))").unwrap();
     let mut m = b.freeze().unwrap();
 

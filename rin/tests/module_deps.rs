@@ -3,15 +3,15 @@ use std::ptr;
 
 use rin::ffi::{
     RinAllocator, RinErrorKind, RinImportKind, RinImportNameSlice, RinImportSpec, RinModuleSource,
-    rin_as_int, rin_build, rin_eval, rin_free, rin_freeze, rin_last_error, rin_limits_default,
+    rin_as_int, rin_build, rin_config_default, rin_eval, rin_free, rin_freeze, rin_last_error,
     rin_load, rin_load_modules, rin_new, rin_parse_imports,
 };
-use rin::{Builder, ErrorKind, HeapAllocator, ImportKindRef, Limits, Span, parse_imports_iter};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, ImportKindRef, Span, parse_imports_iter};
 
 #[test]
 fn path_validation_and_rin_prefix_reservation() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     for bad in [
         "", "/a", "a/", "a//b", "A/b", "a/B", "a-b", "a:b:c", "std:", ":a", ".", "..", "a/.",
@@ -215,7 +215,7 @@ fn path_validation_and_rin_prefix_reservation() {
 #[test]
 fn four_import_forms_types_no_reexport_and_frozen_inheritance() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     b.load_modules_ref(&[
         (
@@ -294,7 +294,7 @@ fn four_import_forms_types_no_reexport_and_frozen_inheritance() {
 #[test]
 fn collision_rules_and_leading_only_import() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.load_modules_ref(&[
         ("a/m", "(defschema T (struct T (x i64))) (def v 1)"),
         ("b/m", "(defschema T (struct T (x i64))) (def v 1)"),
@@ -333,7 +333,7 @@ fn collision_rules_and_leading_only_import() {
     assert_eq!(err.rule(), "expr.module");
 
     // 未知の rin: モジュールは [expr.module]
-    let err = b.eval_ref("(import rin:io)").unwrap_err();
+    let err = b.eval_ref("(import rin:unknown)").unwrap_err();
     assert_eq!(err.rule(), "expr.module");
 
     // 指摘 2: 既存定義との衝突診断に取り込み先モジュールパスが出る
@@ -362,7 +362,7 @@ fn collision_rules_and_leading_only_import() {
 
     // 指摘 2: 逆向き（import 済みの名前への bind_val）でも取り込み先と import 位置が出る
     let mut alloc2 = HeapAllocator;
-    let mut b2 = Builder::new(Limits::default(), &mut alloc2);
+    let mut b2 = Builder::new(Config::default(), &mut alloc2);
     b2.load_module_ref("a/util", "(def f 1)").unwrap();
     b2.eval_ref("(import a/util as u)\n(import a/util (f))")
         .unwrap();
@@ -388,7 +388,7 @@ fn collision_rules_and_leading_only_import() {
 #[test]
 fn load_modules_deterministic_order_cycles_and_atomic_rollback() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     // 循環の検出（完全パスと経路を含む）
     let err = b
@@ -538,7 +538,7 @@ fn load_modules_deterministic_order_cycles_and_atomic_rollback() {
             "unknown rin builtin module",
             &[
                 ("a/boom", "(def boom (/ 1 0))"),
-                ("z/use", "(import rin:io) (def r 1)"),
+                ("z/use", "(import rin:unknown) (def r 1)"),
             ],
             "expr.module",
         ),
@@ -631,7 +631,7 @@ fn parse_imports_zero_heap_and_c_ffi() {
         dealloc: None,
     };
     unsafe {
-        let r = rin_new(rin_limits_default(), default_alloc);
+        let r = rin_new(rin_config_default(), default_alloc);
         assert!(!r.is_null());
         let c_src = CString::new(src).unwrap();
         let mut imp_count = 0usize;

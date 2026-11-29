@@ -677,3 +677,39 @@ game.HitResult
 | 上限 | 結果 | 値 |
 |---|---|---|
 | 既定 | 値 | `(tuple [1.7976931348623157e308 5.0e-324 -0.0 inf -inf] "1.7976931348623157e308 5.0e-324 -0.0 inf -inf nan")` |
+
+### eval-033 未許可環境での rin:io の import は評価前の型エラー
+
+主根拠：`[env.permission-denied]`
+
+期待規則：`[env.permission-denied]`
+
+**入力：**
+
+```rin
+(import rin:io)
+(if false (io.print "hi") 0)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 型エラー | `—` |
+
+### eval-034 未許可環境でも局所束縛や引用識別子・文字列は許可を要求しない
+
+主根拠：`[env.permissions]`
+
+**入力：**
+
+```rin
+(defschema Box (struct Box (print i64)))
+(tuple (let (io Box { print: 7 }) io.print) 'io "rin:io")
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `(tuple 7 'io "rin:io")` |

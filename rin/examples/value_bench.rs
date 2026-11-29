@@ -1,5 +1,5 @@
 //! cargo run --release --example value_bench で浅い値の処理時間と確保回数を測る。
-use rin::{Builder, HeapAllocator, Limits, Schema, Value};
+use rin::{Builder, Config, HeapAllocator, Schema, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,7 +48,7 @@ fn main() {
         return;
     }
     let mut alloc = HeapAllocator;
-    let mut m = Builder::new(Limits::default(), &mut alloc);
+    let mut m = Builder::new(Config::default(), &mut alloc);
     let value = Value::list((0..8).map(Value::Int).collect());
     let other = Value::list((0..8).map(Value::Int).collect());
     let schema = Schema::parse("(list i64)").unwrap();
@@ -57,7 +57,7 @@ fn main() {
     });
     measure("bind list8", || {
         let mut alloc2 = HeapAllocator;
-        let mut m2 = Builder::new(Limits::default(), &mut alloc2);
+        let mut m2 = Builder::new(Config::default(), &mut alloc2);
         m2.bind("x", "(list i64)", black_box(&value)).unwrap();
     });
     m.bind("x", "(list i64)", &value).unwrap();
@@ -137,7 +137,7 @@ fn extended() {
         let v = make_case(case);
         let other = make_case(case);
         let mut alloc = HeapAllocator;
-        let mut m = Builder::new(Limits::default(), &mut alloc);
+        let mut m = Builder::new(Config::default(), &mut alloc);
         if !schema_src.is_empty() {
             m.eval(schema_src).unwrap();
         }
@@ -146,7 +146,7 @@ fn extended() {
         m.bind("x", ty_str, &v).unwrap();
         measure_n(&format!("{case} bind"), n, || {
             let mut a2 = HeapAllocator;
-            let mut m2 = Builder::new(Limits::default(), &mut a2);
+            let mut m2 = Builder::new(Config::default(), &mut a2);
             if !schema_src.is_empty() {
                 m2.eval(schema_src).unwrap();
             }
@@ -176,7 +176,7 @@ fn extended() {
         });
     }
     let mut alloc = HeapAllocator;
-    let mut m = Builder::new(Limits::default(), &mut alloc);
+    let mut m = Builder::new(Config::default(), &mut alloc);
     m.eval("(defn dedup () (unique (range 0 1000)))").unwrap();
     let mut m = m.freeze().unwrap();
     measure_n("VM unique1000", 50, || {

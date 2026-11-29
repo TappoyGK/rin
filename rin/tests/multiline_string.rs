@@ -1,7 +1,7 @@
 //! Issue #66: 複数行文字列リテラル (`"""..."""`) の網羅テスト。
 #![cfg(feature = "std-value")]
 
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Value, eval};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits, Value, eval};
 
 #[test]
 fn multiline_basic_indentation_and_boundaries() {
@@ -104,9 +104,12 @@ fn multiline_quotes_escapes_and_interpolation() {
     let long = "x".repeat(1000);
     let mut alloc = HeapAllocator;
     let mut m = Builder::new(
-        Limits {
-            steps: 10,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                steps: 10,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc,
     );

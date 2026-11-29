@@ -359,12 +359,25 @@ impl EnvState<'_> {
             .as_mut_slice()
             .sort_unstable_by(|&a, &b| modules[a].0.as_bytes().cmp(modules[b].0.as_bytes()));
 
-        // 2. 依存先の存在と未知の rin: 組み込みモジュール検査（辞書順で決定的に検査）
+        // 2. 依存先の存在と未知の rin: 組み込みモジュール・権限検査（辞書順で決定的に検査）
         for &idx in sorted_indices.as_slice() {
             let mname = modules[idx].0;
             for &(imp, _) in infos.as_slice()[idx].imports.as_slice() {
                 let dep = imp.path.as_str();
                 if crate::lexer::is_builtin_module_path(dep) {
+                    if let Some(perm) = builtin_module_permission(dep) {
+                        if !self.permissions.is_enabled(perm) {
+                            let e = self.pool.core.err_fmt(
+                                "env.permission-denied",
+                                ErrorKind::Type,
+                                imp.path_span,
+                                format_args!("module `{dep}` is not enabled in this environment"),
+                            );
+                            self.pool.core.error.resolve_module(Some(mname));
+                            return Err(e);
+                        }
+                        continue;
+                    }
                     if self.modules.get_val(dep).is_none() {
                         let e = self.pool.core.err_fmt(
                             "expr.module",
@@ -574,6 +587,7 @@ impl EnvState<'_> {
         }
 
         // 4. 本体実行前の衝突・列挙名不足検査（トポロジカル順）
+        self.ensure_enabled_builtin_modules()?;
         self.preflight_check_collisions(modules, order.as_slice(), infos.as_slice(), &name_to_idx)?;
 
         // 5. 依存順に実行し、途中失敗時は今回追加した全モジュール・型・環境を取り消す

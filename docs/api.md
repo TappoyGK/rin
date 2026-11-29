@@ -26,17 +26,39 @@ pub fn eval_with_allocator(
 - `eval`：`Limits::default()`・`HeapAllocator` で式列を評価する。
 - `eval_with`：型式付きの初期束縛 `bindings`（`(name, type_expr, value)`）と資源上限 `limits` を指定して評価する。`bindings` に `[src.keywords]` の予約語が含まれる場合は、ソースを評価せずに `[src.keywords]` の実行時エラー（位置 `0:0`）を返す。
 - `eval_with_allocator`：呼び出し元が指定した `Allocator` 上で評価する（`bindings` の予約語検査は `eval_with` と同じ）。
-- これら 3 つの簡易評価関数は、読み込み段階の環境で 1 回評価し、数学関数の FMA 設定として常に `MathFma::Strict` を使う。凍結した実行環境や `MathFma::Fused` を使う場合は `Builder` と `Machine` を利用する。
+- これら 3 つの簡易評価関数は、読み込み段階の環境で 1 回評価し、権限許可集合として常に `Permissions::none()`（許可なし）、数学関数の FMA 設定として常に `MathFma::Strict` を使う。権限許可・凍結した実行環境・`MathFma::Fused` を使う場合は `Builder` と `Machine` を利用する。
 
 ### 1.2 読み込み環境 `Builder<'a>` と凍結環境 `Machine<'a>`
 
 大域環境とモジュールの構築（読み込みの段階）は `Builder<'a>` で行い、`into_machine`（または `std-value` 有効時の `freeze`）によって実行専用の `Machine<'a>`（実行の段階）へ移行する。
 
 ```rust
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Permission {
+    Io,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Permissions { /* 非公開のビット集合。既定は空 */ }
+
+impl Permissions {
+    pub const fn none() -> Self
+    pub const fn enable(self, perm: Permission) -> Self
+    pub const fn disable(self, perm: Permission) -> Self
+    pub const fn is_enabled(&self, perm: Permission) -> bool
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Config {
+    pub limits: Limits,
+    pub memory: MemoryConfig,
+    pub permissions: Permissions,
+}
+
 impl<'a> Builder<'a> {
     // 常に利用可能（ゼロヒープ）
-    pub fn new(limits: Limits, alloc: &'a mut dyn Allocator) -> Self
-    pub fn with_memory_config(limits: Limits, memory: MemoryConfig, alloc: &'a mut dyn Allocator) -> Self
+    pub fn new(config: Config, alloc: &'a mut dyn Allocator) -> Self
+    pub fn permissions(&self) -> Permissions
     pub fn set_math_fma(&mut self, mode: MathFma)
     pub fn math_fma(&self) -> MathFma
     pub fn live_bytes(&self) -> usize
@@ -52,6 +74,7 @@ impl<'a> Builder<'a> {
 
 impl<'a> Machine<'a> {
     // 常に利用可能（ゼロヒープ）
+    pub fn permissions(&self) -> Permissions
     pub fn set_math_fma(&mut self, mode: MathFma)
     pub fn math_fma(&self) -> MathFma
     pub fn live_bytes(&self) -> usize
@@ -64,7 +87,7 @@ impl<'a> Machine<'a> {
 }
 ```
 
-- `Builder::new` / `Builder::with_memory_config`：読み込み段階の環境を生成する。`with_memory_config` で 3 領域（永続・オブジェクト・作業）のチャンクサイズ設定 `MemoryConfig` を指定できる。
+- `Builder::new`：実行上限 `Limits`・3 領域（永続・オブジェクト・作業）のチャンクサイズ設定 `MemoryConfig`・権限許可集合 `Permissions` をまとめた `Config` を指定して読み込み段階の環境を生成する。`permissions` は生成時に確定し、読み込みの段階・実行の段階のどちらでも変更できない（`permissions()` で取得のみ可能）。
 - `Builder::bind` / `Builder::bind_val`：ホストの値（`bind` は所有値 `Value` を内部プールへ取り込み、`bind_val` はプール上の `Val` を retain して共有参照する）を型 `ty`（`TypeArg`：型式文字列 `&str` または `Builder::resolve_type` で事前解決した `TypeHandle`）で検証し、大域変数 `name` として束縛する。`name` が `[src.keywords]` の予約語である場合は環境を変更せず `[src.keywords]` の実行時エラー（位置 `0:0`）、型が一致しない場合や無効な `TypeHandle` の場合は `[type.boundary]` の実行時エラー（位置 `0:0`）、既存の大域束縛・大域 `import` 束縛・組み込み名と衝突する場合は `[expr.def]` の実行時エラー（位置 `0:0`）を返す（読み込んだだけで `import` していないモジュール名とは衝突しない）。
 - `Builder::load_module` / `Builder::load_module_ref`：完全パス `name`（`[接頭辞:]セグメント(/セグメント)*`）のモジュールを読み込んで評価する。パス規則違反、予約接頭辞 `rin:` の使用、または登録済みモジュールパスとの重複は実行時エラー（`[expr.module]`、位置 `0:0`）を返す（大域の値や組み込み名とは照合しない）。読み込みに失敗したモジュールは登録されず、同じ名前で再試行できる。
 - `Builder::load_modules` / `Builder::load_modules_ref`：複数モジュール `modules: &[(&str, &str)]` を依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする。すでに登録済みのモジュールは依存を満たすものとして参照し、再実行しない。どのモジュールの本体も実行する前に、全入力のパス規則・`rin:` 接頭辞予約・重複・登録済み衝突・全ソースの構文と先頭 `import` 位置・依存の存在・未知 `rin:`・循環（完全パスと `import` 位置の経路を報告）・宣言と `export` 先読みによる衝突および列挙名不足をすべて検査する。実行前検査のうち、パス規則・`rin:` 予約・入力内の重複および登録済みモジュールとの衝突（位置 `0:0`）・依存の欠落・循環・未知 `rin:`（該当 `import` の位置）・`import` の位置・空の列挙・列挙名不足・`import` 同士の衝突は `[expr.module]` で報告し、構文エラー・予約語違反・後続の `def` / `defn` / `defschema` との衝突はそれぞれの規則名で報告する。依存解析・並べ替えの作業領域（`WorkArena`）および永続領域（`PermArena`）への追記も `Limits` の資源上限の対象となる。途中失敗時は今回の呼び出しで追加したモジュール・型・公開表・束縛をすべて取り消し、呼び出し前の状態を維持するため、同じ名前で再試行できる（`PermArena` への追記分のみ既存契約どおり回収されない）。
@@ -423,7 +446,9 @@ pub fn rin::fmt::format(source: &str) -> Result<String, Error>;
   - `alloc` が非 `NULL` かつ `dealloc` が `NULL` の場合は個別解放を省略する（アリーナ用途）。その場合も、生存中の領域を早期に再利用してはならない。
   - `dealloc` には確保時と同一の `ptr`・`size`・`align` が渡される。
   - `size == 0` の要求では C の `alloc` / `dealloc` のいずれも呼び出さない。
-  - `ctx` と `alloc` / `dealloc` が指す関数は、`rin_new`（または `rin_new_with_config`）の呼び出しから `rin_free` が戻るまで有効に保つこと（`rin_free` は `Rin` 本体の解放にも `dealloc` を使用する）。
+  - `ctx` と `alloc` / `dealloc` が指す関数は、`rin_new` の呼び出しから `rin_free` が戻るまで有効に保つこと（`rin_free` は `Rin` 本体の解放にも `dealloc` を使用する）。
+- `RIN_PERM_IO`（`(1u << 0)`）：`rin:io` 権限付き組み込みモジュールを許可するビット定数。
+- `RinConfig`：`{ RinLimits limits; RinMemoryConfig memory; uint32_t permissions; }`（環境生成時の統合設定。`permissions` に未知の許可ビットが含まれる場合、`rin_new` は黙って無視・有効化せず `NULL` を返す）
 - `Rin` / `RinValue`：不透明ハンドル型。`Rin` 本体・`RinValue` ハンドル・`RinError` バッファはすべて `RinAllocator` 上に直接確保され、カスタムアロケータ使用時はシステムヒープを一切使わない。
 - `RinType`：`{ uint32_t id; uint64_t env_id; }`（`rin_resolve_type` で事前解決した型ハンドル。取得元の `Rin` でのみ有効であり、別の `Rin` で取得したハンドルや範囲外・ゼロ初期化した値を `rin_bind_resolved` / `rin_eval_with_resolved` に渡すと `[type.boundary]` の実行時エラー（位置 `0:0`）となる）
 - `RinBinding`：`{ const char *name; const char *type_expr; const RinValue *value; }`
@@ -440,8 +465,9 @@ pub fn rin::fmt::format(source: &str) -> Result<String, Error>;
 |---|---|
 | `RinLimits rin_limits_default(void)` | 既定の `RinLimits` を返す |
 | `RinMemoryConfig rin_memory_config_default(void)` | 既定の `RinMemoryConfig`（各領域 `initial_block = 4 KiB`、`max_block = 64 KiB`）を返す |
-| `Rin *rin_new(RinLimits limits, RinAllocator alloc)` | 読み込み段階の `Rin` を `alloc` 上に生成する（確保失敗時は `NULL`） |
-| `Rin *rin_new_with_config(RinLimits limits, RinMemoryConfig memory, RinAllocator alloc)` | 3 領域のブロック設定 `memory`（`initial_block >= 256`、`max_block >= initial_block` へ正規化）を指定して `Rin` を `alloc` 上に生成する（確保失敗時は `NULL`） |
+| `RinConfig rin_config_default(void)` | 既定の `RinLimits`・`RinMemoryConfig` と許可ビット `0` の `RinConfig` を返す |
+| `Rin *rin_new(RinConfig config, RinAllocator alloc)` | 統合設定 `config`（`memory` の各領域は `initial_block >= 256`、`max_block >= initial_block` へ正規化）を指定して読み込み段階の `Rin` を `alloc` 上に生成する（確保失敗または `config.permissions` に未知の許可ビットが含まれる場合は `NULL`） |
+| `uint32_t rin_permissions(const Rin *rin)` | この環境で許可されている権限付き組み込みモジュールのビット集合を返す（`NULL` は `0`） |
 | `void rin_free(Rin *rin)` | `Rin` と保持中の全ハンドル・プールを `alloc` へ解放する（`NULL` 可） |
 | `bool rin_freeze(Rin *rin)` | 大域環境と読み込み済みモジュールを凍結し、実行の段階へ移行する（`rin == NULL` のときのみ `false`、すでに凍結済みなら `true`） |
 | `bool rin_set_math_fma(Rin *rin, RinMathFma mode)` | 組み込み数学関数の FMA 設定を変更する（不正値・NULL は `false`、非 NULL なら `RIN_ERR_HOST` を記録） |
@@ -586,8 +612,9 @@ if (!result.ok) {
 | 操作 | C FFI API | Rust API（ゼロヒープ / `std-value`） | 備考 |
 |---|---|---|---|
 | ハンドル型 | `Rin *`（1 型） | `Builder<'a>` / `Machine<'a>`（2 型） | C は状態遷移、Rust は型遷移 |
-| 既定上限・領域設定 | `rin_limits_default()` / `rin_memory_config_default()` | `Limits::default()` / `MemoryConfig::default()` | |
-| 生成 | `rin_new` / `rin_new_with_config` | `Builder::new` / `Builder::with_memory_config` | 読み込み段階で開始 |
+| 既定設定 | `rin_config_default()` / `rin_limits_default()` / `rin_memory_config_default()` | `Config::default()` / `Limits::default()` / `MemoryConfig::default()` / `Permissions::none()` | |
+| 生成 | `rin_new(config, alloc)` | `Builder::new(config, alloc)` | 読み込み段階で開始。C は未知許可ビットで `NULL` |
+| 権限取得 | `rin_permissions(rin)` | `builder.permissions` / `machine.permissions` | 生成時確定・両段階で取得のみ可 |
 | 破棄 | `rin_free(rin)` | `Drop` | |
 | 凍結 | `rin_freeze(rin)` | `builder.into_machine()` / `builder.freeze()` | 読み込み → 実行段階へ不可逆遷移 |
 | FMA 設定 | `rin_set_math_fma(rin, mode)` | `builder.set_math_fma` / `machine.set_math_fma` | 両段階で利用可 |

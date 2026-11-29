@@ -9,6 +9,16 @@ impl<'a> TypeChecker<'a, '_> {
         span: Span,
     ) -> Result<(), ErrRecorded> {
         let path = imp.path.as_str();
+        if let Some(perm) = crate::permissions::builtin_module_permission(path)
+            && !self.env.permissions().is_enabled(perm)
+        {
+            return Err(self.core.err_fmt(
+                "env.permission-denied",
+                ErrorKind::Type,
+                imp.path_span,
+                format_args!("module `{path}` is not enabled in this environment"),
+            ));
+        }
         let Some((slot_idx, _)) = self.env.lookup_module(path) else {
             use std::fmt::Write as _;
             let out = self

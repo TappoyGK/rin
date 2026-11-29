@@ -308,6 +308,9 @@ impl EnvState<'_> {
 
     pub(super) fn eval_building_ref(&mut self, source: &str) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
+        if self.ensure_enabled_builtin_modules().is_err() {
+            return Err(self.pool.core.error.as_ref());
+        }
         let mark = self.pool.work.mark(&self.pool.core);
         let type_snap = self.type_env.snapshot();
         let res = (|| {
@@ -665,6 +668,29 @@ impl EnvState<'_> {
         frozen: bool,
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
+        if let Some(perm) = builtin_module_permission(mod_name) {
+            if !self.permissions.is_enabled(perm) {
+                let out = self.pool.core.error.begin_msg(
+                    "env.permission-denied",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                );
+                let _ = write!(
+                    out,
+                    "`{mod_name}.{fn_name}` belongs to `{mod_name}`, which is not enabled in this environment"
+                );
+                return Err(self.pool.core.error.as_ref());
+            }
+            if self.modules.get_val(mod_name).is_none() {
+                let out = self.pool.core.error.begin_msg(
+                    "expr.module",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                );
+                let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                return Err(self.pool.core.error.as_ref());
+            }
+        }
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
             let out =
                 self.pool

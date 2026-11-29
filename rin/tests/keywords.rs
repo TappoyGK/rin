@@ -1,12 +1,15 @@
 use std::ffi::{CStr, CString};
 use std::ptr;
 
+#[cfg(feature = "std-value")]
+use rin::Limits;
 use rin::ffi::{
     RinAllocator, RinBinding, RinErrorKind, RinResolvedBinding, RinType, rin_bind,
-    rin_bind_resolved, rin_bool, rin_call, rin_drop, rin_eval_with, rin_eval_with_resolved,
-    rin_free, rin_freeze, rin_int, rin_last_error, rin_limits_default, rin_new, rin_resolve_type,
+    rin_bind_resolved, rin_bool, rin_call, rin_config_default, rin_drop, rin_eval_with,
+    rin_eval_with_resolved, rin_free, rin_freeze, rin_int, rin_last_error, rin_new,
+    rin_resolve_type,
 };
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Span};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Span};
 
 const ALL_KEYWORDS: [&str; 32] = [
     "def",
@@ -45,7 +48,7 @@ const ALL_KEYWORDS: [&str; 32] = [
 
 fn assert_parse_keyword_err_at(source: &str, expected_line: usize, expected_col: usize) {
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     let err = builder
         .eval_ref(source)
         .expect_err(&format!("expected parse error for: {source}"));
@@ -112,7 +115,7 @@ fn keyword_binding_checked_before_eval_in_dead_code_and_unquote() {
 #[test]
 fn allowed_non_binding_contexts_and_non_keywords() {
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     let src = r#"
 (defschema Box (struct Box (if i64) (and bool)))
 (let (b Box { if: 7 and: true }
@@ -166,7 +169,7 @@ fn allowed_non_binding_contexts_and_non_keywords() {
 #[test]
 fn zero_heap_host_api_rejects_all_keywords_without_running_source_or_mutating_env() {
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     let ty_i64 = builder.resolve_type("i64").expect("resolve i64");
     let one = builder.val_int(1);
 
@@ -232,7 +235,7 @@ fn zero_heap_host_api_rejects_all_keywords_without_running_source_or_mutating_en
     assert_eq!(err.at(), Span::default());
 
     let mut other_alloc = HeapAllocator;
-    let mut other_builder = Builder::new(Limits::default(), &mut other_alloc);
+    let mut other_builder = Builder::new(Config::default(), &mut other_alloc);
     let foreign_ty = other_builder.resolve_type("i64").expect("foreign i64");
     let err = machine
         .eval_with_vals("7", &[("a", foreign_ty, one), ("if", ty_i64, one)])
@@ -248,7 +251,7 @@ fn std_value_host_api_rejects_keywords() {
     use rin::{Value, eval_with};
 
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     let ty_i64 = builder.resolve_type("i64").expect("resolve i64");
 
     for kw in ["if", "and", "or", "true", "deftest", "->"] {
@@ -298,7 +301,7 @@ fn std_value_host_api_rejects_keywords() {
     assert_eq!(err.at, Span::default());
 
     let mut other_alloc = HeapAllocator;
-    let mut other_builder = Builder::new(Limits::default(), &mut other_alloc);
+    let mut other_builder = Builder::new(Config::default(), &mut other_alloc);
     let foreign_ty = other_builder.resolve_type("i64").expect("foreign i64");
     let err = machine
         .eval_with(
@@ -326,9 +329,12 @@ fn std_value_host_api_rejects_keywords() {
     // TypeHandle 版 eval_with で先行束縛の pool.import が OOM 失敗しても、後ろに予約語があれば [src.keywords] が返る
     let mut small_alloc = HeapAllocator;
     let mut small_builder = Builder::new(
-        Limits {
-            memory_bytes: 256 * 1024,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                memory_bytes: 256 * 1024,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut small_alloc,
     );
@@ -358,7 +364,7 @@ fn c_ffi_rejects_keywords_on_bind_and_eval_with() {
         dealloc: None,
     };
     unsafe {
-        let r = rin_new(rin_limits_default(), default_alloc);
+        let r = rin_new(rin_config_default(), default_alloc);
         assert!(!r.is_null());
 
         let mut ty_i64 = RinType { id: 0, env_id: 0 };

@@ -1,16 +1,18 @@
 use std::ffi::CString;
 use std::ptr;
 
+#[cfg(feature = "std-value")]
+use rin::Limits;
 use rin::ffi::{
-    RinAllocator, RinErrorKind, rin_drop, rin_free, rin_ident, rin_last_error, rin_limits_default,
+    RinAllocator, RinErrorKind, rin_config_default, rin_drop, rin_free, rin_ident, rin_last_error,
     rin_new,
 };
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, parse_imports_iter};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, parse_imports_iter};
 
 #[test]
 fn integer_radices_underscores_ranges_and_trailing_chars() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     // 正常系: 10・2・8・16進、`_` 区切り、先頭 `-`、`i64::MIN` / `i64::MAX`
     let cases: &[(&str, i64)] = &[
@@ -107,7 +109,7 @@ fn integer_radices_underscores_ranges_and_trailing_chars() {
 #[test]
 fn float_literals_underscores_overflow_and_specials() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     // 正常系
     assert_eq!(b.eval_ref("1_0.5_0").unwrap().as_float(), Some(10.5));
@@ -173,7 +175,7 @@ fn float_literals_underscores_overflow_and_specials() {
 #[test]
 fn ident_boundary_zero_heap_and_c_ffi() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     let rejected = [
         "",
@@ -239,7 +241,7 @@ fn ident_boundary_zero_heap_and_c_ffi() {
         dealloc: None,
     };
     unsafe {
-        let r = rin_new(rin_limits_default(), default_alloc);
+        let r = rin_new(rin_config_default(), default_alloc);
         assert!(!r.is_null());
         for s in rejected {
             let cs = CString::new(s).unwrap();

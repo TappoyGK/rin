@@ -1,5 +1,5 @@
 //! 末尾呼び出しのフレーム置換でも、呼び出し先と引数の所有権を保つ。
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits, Value};
 
 #[test]
 fn tail_calls_keep_captures_and_arguments_alive() {
@@ -88,9 +88,12 @@ fn tail_calls_keep_captures_and_arguments_alive() {
         for from_host in [false, true] {
             let mut alloc = HeapAllocator;
             let mut machine = Builder::new(
-                Limits {
-                    memory_bytes: 64 * 1024,
-                    ..Limits::default()
+                Config {
+                    limits: Limits {
+                        memory_bytes: 64 * 1024,
+                        ..Limits::default()
+                    },
+                    ..Config::default()
                 },
                 &mut alloc,
             );
@@ -136,14 +139,17 @@ fn tail_call_errors_release_captures() {
         for from_host in [false, true] {
             let mut alloc = HeapAllocator;
             let mut machine = Builder::new(
-                Limits {
-                    steps: if kind == ErrorKind::TooMuchMemory {
-                        200_000
-                    } else {
-                        2000
+                Config {
+                    limits: Limits {
+                        steps: if kind == ErrorKind::TooMuchMemory {
+                            200_000
+                        } else {
+                            2000
+                        },
+                        memory_bytes: 64 * 1024,
+                        ..Limits::default()
                     },
-                    memory_bytes: 64 * 1024,
-                    ..Limits::default()
+                    ..Config::default()
                 },
                 &mut alloc,
             );

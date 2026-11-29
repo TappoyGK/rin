@@ -5,12 +5,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use rin::ffi::{
-    RinAllocator, RinErrorKind, RinMathFma, rin_as_float, rin_bind, rin_drop, rin_eval, rin_float,
-    rin_free, rin_freeze, rin_last_error, rin_limits_default, rin_math_fma, rin_new,
+    RinAllocator, RinErrorKind, RinMathFma, rin_as_float, rin_bind, rin_config_default, rin_drop,
+    rin_eval, rin_float, rin_free, rin_freeze, rin_last_error, rin_math_fma, rin_new,
     rin_set_math_fma,
 };
 use rin::math::{self, MathFma};
-use rin::{Builder, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, HeapAllocator, Value};
 
 fn vectors_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -43,11 +43,11 @@ fn trig_matches_shared_vectors_strict_and_fused() {
     let mut strict_fused_diffs = 0usize;
 
     let mut alloc_s = HeapAllocator;
-    let mut machine_s = Builder::new(Limits::default(), &mut alloc_s);
+    let mut machine_s = Builder::new(Config::default(), &mut alloc_s);
     assert_eq!(machine_s.math_fma(), MathFma::Strict);
 
     let mut alloc_f = HeapAllocator;
-    let mut machine_f = Builder::new(Limits::default(), &mut alloc_f);
+    let mut machine_f = Builder::new(Config::default(), &mut alloc_f);
     machine_f.set_math_fma(MathFma::Fused);
     assert_eq!(machine_f.math_fma(), MathFma::Fused);
 
@@ -117,7 +117,7 @@ fn user_arithmetic_is_never_fused_even_in_fused_mode() {
 
     for mode in [MathFma::Strict, MathFma::Fused] {
         let mut alloc = HeapAllocator;
-        let mut machine = Builder::new(Limits::default(), &mut alloc);
+        let mut machine = Builder::new(Config::default(), &mut alloc);
         machine.set_math_fma(mode);
         machine.bind("a", "f64", &Value::Float(a)).unwrap();
         machine.bind("b", "f64", &Value::Float(b)).unwrap();
@@ -136,7 +136,7 @@ fn c_ffi_math_fma_api() {
         alloc: None,
         dealloc: None,
     };
-    let m = rin_new(rin_limits_default(), alloc);
+    let m = rin_new(rin_config_default(), alloc);
     assert!(!m.is_null());
 
     unsafe {

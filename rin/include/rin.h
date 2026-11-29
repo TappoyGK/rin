@@ -49,6 +49,16 @@ typedef struct RinMemoryConfig {
     RinRegionConfig work;
 } RinMemoryConfig;
 
+/* 権限付き組み込みモジュールの許可ビット（RinConfig.permissions に論理和で指定する）。 */
+#define RIN_PERM_IO (1u << 0)
+
+/* 環境生成時の統合設定（実行上限・メモリ領域設定・権限許可ビット集合）。 */
+typedef struct RinConfig {
+    RinLimits limits;
+    RinMemoryConfig memory;
+    uint32_t permissions;
+} RinConfig;
+
 typedef enum RinMathFma {
     RIN_MATH_FMA_STRICT = 0,
     RIN_MATH_FMA_FUSED = 1
@@ -61,7 +71,7 @@ typedef enum RinMathFma {
  * - dealloc == NULL（alloc != NULL）の場合は個別解放を省略する（アリーナ用途）。その場合も生存中の領域を早期に再利用してはならない。
  * - dealloc に渡される ptr・size・align は確保時と同じ値である。
  * - size == 0 の要求では alloc / dealloc のいずれも呼び出さない。
- * - ctx と alloc / dealloc が指す関数は、rin_new（または rin_new_with_config）の呼び出しから
+ * - ctx と alloc / dealloc が指す関数は、rin_new の呼び出しから
  *   rin_free が戻るまで有効に保つこと（rin_free は Rin 本体の解放にも dealloc を使用する）。
  */
 typedef struct RinAllocator {
@@ -172,8 +182,10 @@ typedef struct RinEvalResult {
 
 RinLimits rin_limits_default(void);
 RinMemoryConfig rin_memory_config_default(void);
-Rin *rin_new(RinLimits limits, RinAllocator alloc);
-Rin *rin_new_with_config(RinLimits limits, RinMemoryConfig memory, RinAllocator alloc);
+RinConfig rin_config_default(void);
+/* 統合設定 config を指定して Rin を生成する。確保失敗または未知の許可ビット指定時は NULL。 */
+Rin *rin_new(RinConfig config, RinAllocator alloc);
+uint32_t rin_permissions(const Rin *rin);
 void rin_free(Rin *rin);
 bool rin_freeze(Rin *rin);
 bool rin_set_math_fma(Rin *rin, RinMathFma mode);

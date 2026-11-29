@@ -87,7 +87,13 @@ pub fn run_filtered(
                 continue;
             }
             let mut alloc = HeapAllocator;
-            let mut machine = Builder::new(limits, &mut alloc);
+            let mut machine = Builder::new(
+                crate::Config {
+                    limits,
+                    ..crate::Config::default()
+                },
+                &mut alloc,
+            );
             let mut error = machine.load_modules(modules).err();
             let failures = if error.is_none() {
                 let (failures, result) = machine.run_test(&program.setup, &test.body);
@@ -375,6 +381,17 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
     for &i in &sorted_indices {
         for (dep, at) in &dependencies[i] {
             if crate::lexer::is_builtin_module_path(dep) {
+                if crate::permissions::builtin_module_permission(dep).is_some() {
+                    return Err(Box::new(SourceError {
+                        source: modules[i].0.into(),
+                        error: Error::new(
+                            "env.permission-denied",
+                            crate::error::ErrorKind::Type,
+                            *at,
+                            format!("module `{dep}` is not enabled in this environment"),
+                        ),
+                    }));
+                }
                 return Err(Box::new(SourceError {
                     source: modules[i].0.into(),
                     error: Error::parse(

@@ -48,7 +48,7 @@ int main(void) {
     Bump bump;
     bump.offset = 0;
     RinAllocator alloc = { &bump, bump_alloc, NULL };
-    Rin *m = rin_new(rin_limits_default(), alloc);
+    Rin *m = rin_new(rin_config_default(), alloc);
     assert(m != NULL);
 
     RinEvalResult lr = rin_load(m, "base", "(defschema Card (struct Card (id text) (cost i64))) (defn make_card ((c i64)) -> Card Card { id: \"ember\" cost: (- c 1) })");

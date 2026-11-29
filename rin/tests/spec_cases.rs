@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rin::{
-    ArenaAllocator, Builder, Error, ErrorKind, HeapAllocator, Limits, Value, eval, eval_with,
-    eval_with_allocator,
+    ArenaAllocator, Builder, Config, Error, ErrorKind, HeapAllocator, Limits, Value, eval,
+    eval_with, eval_with_allocator,
 };
 
 #[path = "spec_cases/determinism.rs"]
@@ -480,7 +480,13 @@ fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
             case.id
         );
         let mut alloc = HeapAllocator;
-        let mut builder = Builder::new(limits, &mut alloc);
+        let mut builder = Builder::new(
+            Config {
+                limits,
+                ..Config::default()
+            },
+            &mut alloc,
+        );
         for (mod_name, mod_src) in &case.modules {
             builder
                 .load_module(mod_name, mod_src)

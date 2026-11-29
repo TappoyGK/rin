@@ -1,5 +1,5 @@
 use crate::{
-    ArenaAllocator, Builder, ErrorKind, HeapAllocator, Limits, Value, eval_with,
+    ArenaAllocator, Builder, Config, ErrorKind, HeapAllocator, Limits, Value, eval_with,
     eval_with_allocator,
 };
 
@@ -47,7 +47,7 @@ fn arena_allocator_reuses_slots_across_many_calls() {
     let mut backing = vec![0u8; 64 * 1024];
     let mut arena = ArenaAllocator::new(&mut backing);
     {
-        let mut machine = Builder::new(Limits::default(), &mut arena);
+        let mut machine = Builder::new(Config::default(), &mut arena);
         machine
             .eval(
                 "(defn sum_double ((n i64)) -> i64 (fold + 0 (map (fn (x) (* x 2)) (range 0 n))))",
@@ -77,10 +77,13 @@ fn error_paths_do_not_leak_pool_slots() {
     let mut backing = vec![0u8; 64 * 1024];
     let mut arena = ArenaAllocator::new(&mut backing);
     let mut machine = Builder::new(
-        Limits {
-            steps: 200,
-            depth: 50,
-            memory_bytes: 64 * 1024,
+        Config {
+            limits: Limits {
+                steps: 200,
+                depth: 50,
+                memory_bytes: 64 * 1024,
+            },
+            ..Config::default()
         },
         &mut arena,
     );
@@ -121,10 +124,13 @@ fn memory_limit_does_not_double_free_shared_values_or_modules() {
     // 再現 1: memory_bytes 上限超過時に共有された大域文字列を二重解放しない。
     let mut alloc = HeapAllocator;
     let mut m = Builder::new(
-        Limits {
-            steps: 100_000,
-            depth: 200,
-            memory_bytes: 8192,
+        Config {
+            limits: Limits {
+                steps: 100_000,
+                depth: 200,
+                memory_bytes: 8192,
+            },
+            ..Config::default()
         },
         &mut alloc,
     );
@@ -137,10 +143,13 @@ fn memory_limit_does_not_double_free_shared_values_or_modules() {
     // 再現 2: memory_bytes 上限で失敗した load_module が大域環境を壊さない。
     let mut alloc2 = HeapAllocator;
     let mut m2 = Builder::new(
-        Limits {
-            steps: 100_000,
-            depth: 200,
-            memory_bytes: 8192,
+        Config {
+            limits: Limits {
+                steps: 100_000,
+                depth: 200,
+                memory_bytes: 8192,
+            },
+            ..Config::default()
         },
         &mut alloc2,
     );

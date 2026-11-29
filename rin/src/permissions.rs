@@ -1,0 +1,102 @@
+//! 環境生成時の設定（[`Config`]）と権限付き組み込みモジュールの許可集合（[`Permission`]・[`Permissions`]）。
+
+use crate::error::Limits;
+use crate::mem::MemoryConfig;
+
+/// C FFI でも共有する `rin:io` 許可ビット。
+pub const RIN_PERM_IO: u32 = 1 << 0;
+
+const ALL_PERM_BITS: u32 = RIN_PERM_IO;
+
+/// ホストが実行環境ごとに有効・無効を選べる権限付き組み込みモジュール。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Permission {
+    /// 標準入出力・引数モジュール（`rin:io`）。
+    Io,
+}
+
+impl Permission {
+    #[inline]
+    pub(crate) const fn bit(self) -> u32 {
+        match self {
+            Self::Io => RIN_PERM_IO,
+        }
+    }
+
+    /// 対応する組み込みモジュールパス（例: `"rin:io"`）。
+    #[inline]
+    pub(crate) const fn module_path(self) -> &'static str {
+        match self {
+            Self::Io => "rin:io",
+        }
+    }
+}
+
+/// 実行環境に許可された権限付き組み込みモジュールの集合。既定は空（許可なし）。
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Permissions {
+    bits: u32,
+}
+
+impl Permissions {
+    /// 何も許可しない空の許可集合を返す。
+    #[inline]
+    pub const fn none() -> Self {
+        Self { bits: 0 }
+    }
+
+    /// 指定した権限を有効にした新しい許可集合を返す。
+    #[inline]
+    pub const fn enable(self, perm: Permission) -> Self {
+        Self {
+            bits: self.bits | perm.bit(),
+        }
+    }
+
+    /// 指定した権限を無効にした新しい許可集合を返す。
+    #[inline]
+    pub const fn disable(self, perm: Permission) -> Self {
+        Self {
+            bits: self.bits & !perm.bit(),
+        }
+    }
+
+    /// 指定した権限が有効かどうかを返す。
+    #[inline]
+    pub const fn is_enabled(&self, perm: Permission) -> bool {
+        (self.bits & perm.bit()) != 0
+    }
+
+    /// ビット表現から許可集合を構築する。未知のビットが含まれる場合は `None`。
+    #[inline]
+    pub(crate) const fn from_bits(bits: u32) -> Option<Self> {
+        if (bits & !ALL_PERM_BITS) != 0 {
+            None
+        } else {
+            Some(Self { bits })
+        }
+    }
+
+    /// 許可集合のビット表現を返す。
+    #[inline]
+    pub(crate) const fn bits(&self) -> u32 {
+        self.bits
+    }
+}
+
+/// 環境生成時の統合設定（実行上限・メモリ領域設定・権限許可集合）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Config {
+    pub limits: Limits,
+    pub memory: MemoryConfig,
+    pub permissions: Permissions,
+}
+
+/// 組み込みモジュールパス（`rin:*`）に対応する権限を返す。未知のパスなら `None`。
+#[inline]
+pub(crate) fn builtin_module_permission(path: &str) -> Option<Permission> {
+    match path {
+        "rin:io" => Some(Permission::Io),
+        _ => None,
+    }
+}

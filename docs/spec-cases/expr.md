@@ -603,7 +603,7 @@ wrap.x
 **入力：**
 
 ```rin
-(import rin:io)
+(import rin:unknown)
 ```
 
 **期待結果：**

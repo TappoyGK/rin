@@ -6,8 +6,10 @@ use std::ptr::{null, null_mut};
 struct Machine(*mut Rin);
 impl Machine {
     fn new(limits: RinLimits) -> Self {
+        let mut cfg = rin_config_default();
+        cfg.limits = limits;
         Self(rin_new(
-            limits,
+            cfg,
             RinAllocator {
                 ctx: null_mut(),
                 alloc: None,

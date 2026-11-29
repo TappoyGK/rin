@@ -1,6 +1,6 @@
 //! 同じ評価を別プロセス・別ビルドで実行し、値と診断の全出力を比較する。
 use super::*;
-use rin::{Builder, HeapAllocator};
+use rin::{Builder, Config, HeapAllocator};
 use std::fmt::Write;
 use std::process::Command;
 
@@ -121,7 +121,7 @@ fn trig_modes(out: &mut String) {
         ("trig-fused", rin::MathFma::Fused),
     ] {
         let mut alloc = HeapAllocator;
-        let mut machine = Builder::new(Limits::default(), &mut alloc);
+        let mut machine = Builder::new(Config::default(), &mut alloc);
         machine.set_math_fma(mode);
         let result = machine.eval(source);
         if let Ok(Value::List(list)) = &result {
@@ -141,7 +141,7 @@ fn trig_modes(out: &mut String) {
 
 fn stateful(out: &mut String) {
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     for name in ["alpho", "alpha", "alphi"] {
         machine.bind(name, "i64", &Value::Int(1)).unwrap();
     }
@@ -168,7 +168,7 @@ fn stateful(out: &mut String) {
     }
     {
         let mut alloc2 = HeapAllocator;
-        let mut b2 = Builder::new(Limits::default(), &mut alloc2);
+        let mut b2 = Builder::new(Config::default(), &mut alloc2);
         b2.load_module(
             "base",
             "(export zeta alpha) (def zeta 2) (defn alpha ((x i64)) -> i64 (/ x 0)) (def hidden 9)",
