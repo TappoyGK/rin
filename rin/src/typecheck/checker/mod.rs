@@ -15,6 +15,7 @@ mod commit;
 mod decls;
 mod expr;
 mod expr_forms;
+mod imports;
 mod match_expr;
 
 use super::types::{

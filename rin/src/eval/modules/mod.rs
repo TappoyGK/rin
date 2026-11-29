@@ -1,0 +1,226 @@
+//! ホスト提供モジュールの読み込みとモジュール内の呼び出し。
+#[cfg(feature = "std-value")]
+use std::fmt::Write;
+
+mod batch;
+mod nested;
+mod preflight;
+
+use super::*;
+
+impl EnvState<'_> {
+    /// ホスト提供のソースから名前付きモジュールを読み込んで評価する（所有エラー返却）。
+    #[cfg(feature = "std-value")]
+    pub(super) fn load_module(&mut self, name: &str, source: &str) -> Result<(), Error> {
+        self.load_module_inner(name, source)
+            .map_err(|_| self.pool.core.error.to_owned_error())
+    }
+
+    /// ホスト提供のソースから名前付きモジュールを読み込んで評価する（システムヒープ不使用）。
+    pub(super) fn load_module_inner(
+        &mut self,
+        name: &str,
+        source: &str,
+    ) -> Result<(), ErrRecorded> {
+        self.load_module_inner_with_id(name, source).map(|_| ())
+    }
+
+    pub(super) fn load_module_inner_with_id(
+        &mut self,
+        name: &str,
+        source: &str,
+    ) -> Result<u32, ErrRecorded> {
+        if !crate::lexer::is_valid_module_path(name) {
+            return Err(self.pool.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("invalid module path '{name}'"),
+            ));
+        }
+        if crate::lexer::is_builtin_module_path(name) {
+            return Err(self.pool.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("cannot load module with reserved 'rin:' prefix '{name}'"),
+            ));
+        }
+        if self.modules.get_val(name).is_some() {
+            return Err(self.pool.core.err_fmt(
+                "expr.module",
+                ErrorKind::Runtime,
+                Span::default(),
+                format_args!("module '{name}' is already loaded"),
+            ));
+        }
+        let mod_id = match self.modules.ensure_module(&mut self.pool, name) {
+            Ok(id) => id,
+            Err(e) => {
+                self.pool.core.error.resolve_module(Some(name));
+                return Err(e);
+            }
+        };
+        let mark = self.pool.work.mark(&self.pool.core);
+        let type_snap = self.type_env.snapshot();
+        let chunk = match (|| {
+            let exprs =
+                parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
+            check_program_work(
+                exprs.as_slice(),
+                &mut self.type_env,
+                &mut self.pool.perm,
+                &mut self.pool.work,
+                &mut self.pool.core,
+                CheckOptions {
+                    frozen: false,
+                    strict_defn_annotations: true,
+                    module_name: Some(name),
+                    test_mode: false,
+                    commit: true,
+                    extra_bindings: &[],
+                    extra_binding_exprs: &[],
+                },
+            )?;
+            compile_program(
+                exprs.as_slice(),
+                Some(mod_id),
+                &mut self.syms,
+                &mut self.pool,
+                &self.globals,
+                false,
+            )
+        })() {
+            Ok(chunk) => chunk,
+            Err(e) => {
+                self.type_env.rollback(type_snap);
+                self.pool.work.rewind(&mut self.pool.core, mark);
+                self.pool.core.error.resolve_module(Some(name));
+                return Err(e);
+            }
+        };
+        self.modules.clear_env(mod_id, &mut self.pool);
+        let run_res = {
+            let mut runner = self.runner(Some(mod_id), false);
+            match runner.run_top_chunk(&chunk) {
+                Ok(v) => {
+                    runner.pool.release_val(v);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        };
+        if let Err(e) = run_res {
+            self.type_env.rollback(type_snap);
+            self.pool.work.rewind(&mut self.pool.core, mark);
+            self.modules.clear_env(mod_id, &mut self.pool);
+            self.pool.core.error.resolve_module(Some(name));
+            return Err(e);
+        }
+        // `TypeEnv` が確定済みのソート済み公開値一覧（自モジュール定義のみ・再公開なし）から
+        // ランタイムの `Obj::Module` 公開表を構築する。
+        let export_count = self
+            .type_env
+            .lookup_module(name)
+            .map_or(0, |(_, menv)| menv.export_val_names.len());
+        let mut export_pairs: RawVec<(&str, RVal)> = RawVec::new();
+        if export_count > 0
+            && export_pairs
+                .reserve_work(&mut self.pool.work, &mut self.pool.core, export_count)
+                .is_none()
+        {
+            self.type_env.rollback(type_snap);
+            self.pool.work.rewind(&mut self.pool.core, mark);
+            self.modules.clear_env(mod_id, &mut self.pool);
+            let e = self.pool.core.err_str(
+                "eval.limits",
+                ErrorKind::TooMuchMemory,
+                Span::default(),
+                "memory limit exceeded",
+            );
+            self.pool.core.error.resolve_module(Some(name));
+            return Err(e);
+        }
+        for i in 0..export_count {
+            let sym_name = self
+                .type_env
+                .lookup_module(name)
+                .expect("module committed")
+                .1
+                .export_val_names
+                .as_slice()[i]
+                .as_str();
+            if let Some(val) = self
+                .syms
+                .get(sym_name)
+                .and_then(|id| self.modules.env(mod_id).get(id))
+            {
+                let _ = export_pairs.push_work(
+                    &mut self.pool.work,
+                    &mut self.pool.core,
+                    (sym_name, val),
+                );
+            }
+        }
+        for &(_, v) in export_pairs.as_slice() {
+            self.pool.retain_val(v);
+        }
+        let mod_obj_res =
+            self.pool
+                .alloc_module_owned(name, export_pairs.as_slice(), Span::default());
+        self.pool.work.rewind(&mut self.pool.core, mark);
+        let mod_obj_id = match mod_obj_res {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(type_snap);
+                self.modules.clear_env(mod_id, &mut self.pool);
+                self.pool.core.error.resolve_module(Some(name));
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
+        }
+        Ok(mod_id)
+    }
+
+    /// 読み込み済みモジュールの公開関数をソース再解析なしで直接呼び出す。
+    #[cfg(feature = "std-value")]
+    pub(super) fn call_in(
+        &mut self,
+        mod_name: &str,
+        fn_name: &str,
+        args: &[Value],
+        frozen: bool,
+    ) -> Result<Value, Error> {
+        let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
+            let out =
+                self.pool
+                    .core
+                    .error
+                    .begin_msg("expr.module", ErrorKind::Runtime, Span::default());
+            let _ = write!(out, "unknown module '{mod_name}'");
+            write_suggest(out, mod_name, self.modules.loaded_names());
+            return Err(self.pool.core.error.to_owned_error());
+        };
+        let Obj::Module { exports, .. } = *self.pool.get(mod_id) else {
+            unreachable!();
+        };
+        let Some(callee) = Pool::find_module_export(exports, fn_name) else {
+            let out =
+                self.pool
+                    .core
+                    .error
+                    .begin_msg("expr.module", ErrorKind::Runtime, Span::default());
+            let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+            write_available(out, "exports", exports.iter().map(|e| e.name.as_str()));
+            return Err(self.pool.core.error.to_owned_error());
+        };
+        let fn_sig = self.type_env.lookup_module(mod_name).and_then(|(_, menv)| {
+            menv.exports_vals
+                .get_by(fnv1a_bytes(fn_name.as_bytes()), |k| k.as_str() == fn_name)
+                .and_then(|vb| vb.fn_sig)
+        });
+        self.call_rval(callee, fn_sig, args, frozen)
+    }
+}
