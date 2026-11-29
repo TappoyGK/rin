@@ -78,7 +78,7 @@ and or deftest ->
 予約語はいかなる位置でも新しい名前として束縛できない。対象は `def` の変数名、`defn` の関数名、`fn` / `defn` の仮引数、`let` の束縛名、`match` パターンの束縛変数（`[pat.kinds]` の `name` の位置）、`import` の束縛名、およびホスト API からの束縛名（`Builder::bind` / `bind_val`、`Machine::eval_with` / `eval_with_vals`、`rin::eval_with` / `rin::eval_with_allocator`、`rin_bind` / `rin_bind_resolved`、`rin_eval_with` / `rin_eval_with_resolved`）とする。ソース中の束縛位置に予約語が現れた場合は、未実行の分岐や関数本体を含めて構文解析時に `[src.keywords]` の構文エラー（位置は該当名トークン）とする。ホスト API から予約語を束縛しようとした場合は、ソースの評価や環境の変更を行わずに `[src.keywords]` の実行時エラー（位置 `0:0`）を返す。
 
 - `deftest` はテストモードの内外を問わず予約語である（`check`・`check_eq` は予約語に含めない）。
-- `and`・`or` は呼び出し先頭位置では `[op.logic]` の短絡評価を行い、値位置では第 1 級の組み込み関数値（例：`(fold and true [true false])`）として参照できる（関数値として呼んだ場合はすべての引数を評価し、短絡評価しない）。また、純粋組み込みモジュール `rin:core` からの列挙取り込み `(import rin:core (and or))` における `and`・`or` は、暗黙の `core` と同一対象を取り込む例外として許容する（他のモジュールからの `and`・`or` の列挙取り込みや別対象への束縛は `[src.keywords]` の構文エラーとする）。
+- `and`・`or` は呼び出し先頭位置では `[op.logic]` の短絡評価を行い、値位置では第 1 級の組み込み関数値（例：`(fold and true [true false])`）として参照できる（関数値として呼んだ場合はすべての引数を評価し、短絡評価しない）。また、純粋組み込みモジュール `rin:core` からの同一対象の取り込み（`(import rin:core (and or))` および `(import rin:core as *)`）における `and`・`or` は例外として許容する（他のモジュールからの `and`・`or` の列挙取り込みや別対象への束縛は `[src.keywords]` の構文エラーとする）。こうして取り込んだ `and`・`or` も呼び出し先頭位置では短絡評価の特殊形式のままである（修飾呼び出し `core.and`・`core.or` については `[fn.rin-core]` を参照）。
 - 次のような非束縛位置では予約語の使用を許可する：`quote` / `quasiquote` 内のデータ（ただし `quasiquote` 内で評価される `unquote` / `unquote_splicing` 内の式には通常の束縛禁止を適用する）、`(text->ident "if")` 等の `ident` 値、構造体フィールド名（`defschema`・構造体リテラル・`.` / `field` / `with`）、`match` のリテラルおよびタグパターン（`true`・`false`・`none`・`some(v)` 等）、およびモジュール修飾のメンバ参照。
 
 **[src.int]** 整数リテラルは、次の規則に従って `i64` として解釈する。
@@ -201,7 +201,7 @@ and or deftest ->
   - 次の 4 形態を設け、同一モジュールに対する併用も認める（非修飾取り込み単体ではモジュール別名を作らない）。
     1. **末尾名（修飾）**：`(import mod_path)` — 末尾セグメントをモジュール別名として現在の環境に束縛する（末尾セグメントが予約語の場合は `[src.keywords]` の構文エラー）。
     2. **指定別名（修飾）**：`(import mod_path as alias)` — `alias`（ASCII 小文字始まり、小文字・数字・`_`、予約語不可）をモジュール別名として現在の環境に束縛する（予約語は `[src.keywords]`、それ以外の不正別名は `[expr.module]` の構文エラー）。
-    3. **名前の列挙（非修飾）**：`(import mod_path (name ...))` — 1 個以上の公開シンボル（値・関数・型）を元の名前で現在の環境に束縛する（空リスト `()` は `[expr.module]` の構文エラー、予約語は `[src.keywords]` の構文エラー）。公開されていない名前を列挙した場合は `[expr.module]` の型エラーとする。
+    3. **名前の列挙（非修飾）**：`(import mod_path (name ...))` — 1 個以上の公開シンボル（値・関数・型）を元の名前で現在の環境に束縛する（空リスト `()` は `[expr.module]` の構文エラー、予約語は `[src.keywords]` の構文エラー。ただし `[src.keywords]` の `rin:core` からの `and`・`or` 例外を除く）。公開されていない名前を列挙した場合は `[expr.module]` の型エラーとする。
     4. **全公開名（非修飾）**：`(import mod_path as *)` — 取り込み先のすべての公開シンボル（値・関数・型）を元の名前で現在の環境に束縛する。
 - **衝突規則・同一対象判定・再公開禁止**：
   - 同一名前空間で異なる対象の名前が衝突した場合は、そのソースのトップレベルの式を 1 つも実行する前にエラーとする。診断は後から束縛しようとした宣言の規則名（先頭 `import` 同士または既存大域束縛との衝突は `[expr.module]`、後続の `def` / `defn` / `defschema` が `import` 束縛と衝突した場合はそれぞれ `[expr.def]` / `[expr.defn]` / `[type.defschema]`）でその位置に報告し、衝突した名前と双方の位置・取り込み先を示す。
@@ -274,9 +274,9 @@ and or deftest ->
 
 **[fn.core]** `import` なしで常に利用できる基本語彙（`core`）は、`[op.arith]`（`+`・`-`・`*`・`/`・`%`）、`[op.cmp]`（`==`・`!=`・`<`・`<=`・`>`・`>=`）、`[op.logic]`（`and`・`or`・`not`）、`[fn.convert]`（`as_f64`・`as_i64`・`ident->text`・`text->ident`）、`[fn.abs]`（`abs`）、および `[fn.list]` の全関数である。
 
-**[fn.builtin-modules]** 副作用を持たない標準ライブラリは、予約接頭辞 `rin:` 配下の純粋組み込みモジュールとして提供する。純粋組み込みモジュールは権限許可（`[env.permissions]`）を要さず、すべての環境で `[expr.module]`・`[env.modules]`・`[env.isolation]` に従って `import` でき、取り込んだ関数は第 1 級関数値として高階関数へ渡せる。ホストからの直接呼び出し（`call_in` / `call_in_ref` / `rin_call_in`）および型・シグネチャ照会（`fn_sig_in` / `type_of_in` 等）は、ソースで `import` していなくても完全なモジュールパスで参照できる。
+**[fn.builtin-modules]** 副作用を持たない標準ライブラリは、予約接頭辞 `rin:` 配下の純粋組み込みモジュールとして提供する。純粋組み込みモジュールは権限許可（`[env.permissions]`）を要さず、すべての環境で `[expr.module]`・`[env.modules]`・`[env.isolation]` に従って `import` でき、取り込んだ関数は第 1 級関数値として高階関数へ渡せる。ホストからの直接呼び出し（`call_in` / `call_in_ref` / `rin_call_in`）は、ソースで `import` していなくても完全なモジュールパスで参照できる。単相の型・シグネチャを持つ公開シンボルは、型・シグネチャ照会（`fn_sig_in` / `type_of_in` 等）でも未 `import` のまま参照できる。
 
-**[fn.rin-core]** 純粋組み込みモジュール `rin:core`（`[fn.builtin-modules]`）は、`[fn.core]` のすべての組み込み関数（`and`・`or` を含む）を公開する。`rin:core` の公開シンボルは暗黙の `core` と同一の組み込みを指し、同名のユーザー定義や大域 `bind` へ迂回しない。修飾呼び出し（例：`(core.and false (== (/ 1 0) 1))`）は通常の関数呼び出しとしてすべての引数を評価し、短絡評価を行わない。ホストからの `call_in("rin:core", ...)` はソースの `import` や大域環境での隠蔽によらず、常に元の `core` 組み込みを呼び出す。
+**[fn.rin-core]** 純粋組み込みモジュール `rin:core`（`[fn.builtin-modules]`）は、`[fn.core]` のすべての組み込み関数（`and`・`or` を含む）を公開する。`rin:core` の公開シンボルは暗黙の `core` と同一の組み込みを指し、同名のユーザー定義や大域 `bind` へ迂回しない。修飾呼び出し（例：`(core.and false (== (/ 1 0) 1))`）は通常の関数呼び出しとしてすべての引数を評価し、短絡評価を行わない。ホストからの `call_in("rin:core", ...)` はソースの `import` や大域環境での隠蔽によらず、常に元の `core` 組み込みを呼び出す。`rin:core` の公開シンボルに対する型・シグネチャ照会（`fn_sig_in` / `type_of_in` 等）は暗黙の `core` に対する `fn_sig` / `type_of` と同じく `None` を返す。
 
 **[op.arith]** `+`、`-`、`*`、`/`、`%` は `i64` 同士または `f64` 同士に適用できる。`+` と `*` は 2 個以上の引数を受け取り左から畳み込む。単項 `(- x)` は符号反転を行う。型の不一致や引数の個数の誤りは型エラーである。
 - `i64` の加算・減算・乗算・除算・剰余・符号反転でオーバーフローが生じる場合は実行時エラーである。

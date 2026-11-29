@@ -181,17 +181,17 @@ impl<'a, 'p> Runner<'a, 'p> {
         chunk: &Chunk,
         ip: usize,
     ) -> Result<RVal, ErrRecorded> {
-        if let Some(mod_id) = self.active_module {
-            if let Some(v) = self.modules.env(mod_id).get(id) {
-                self.pool.retain_val(v);
-                return Ok(v);
-            }
-            if let Some(&b) = BuiltinId::CORE_ALL.get(id as usize) {
-                return Ok(RVal::Builtin(b));
-            }
-            return Err(self.unknown_name(id, chunk, ip));
-        }
-        if let Some(v) = global_slot(self.globals, id) {
+        let found = if let Some(mod_id) = self.active_module {
+            self.modules.env(mod_id).get(id).or_else(|| {
+                BuiltinId::CORE_ALL
+                    .get(id as usize)
+                    .copied()
+                    .map(RVal::Builtin)
+            })
+        } else {
+            global_slot(self.globals, id)
+        };
+        if let Some(v) = found {
             self.pool.retain_val(v);
             return Ok(v);
         }

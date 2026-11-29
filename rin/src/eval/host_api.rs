@@ -673,6 +673,9 @@ impl EnvState<'_> {
             return Err(self.pool.core.error.as_ref());
         };
         let fn_sig = self.global_fn_sig(sym_id).or_else(|| {
+            if matches!(callee, RVal::Builtin(_)) {
+                return None;
+            }
             self.type_env
                 .lookup_root_val(fn_name)
                 .and_then(|vb| vb.fn_sig)
