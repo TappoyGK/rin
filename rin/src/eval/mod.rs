@@ -14,7 +14,7 @@ use crate::alloc::Allocator;
 #[cfg(feature = "std-value")]
 use crate::alloc::HeapAllocator;
 use crate::bytecode::{
-    BuiltinId, Capture, Chunk, FnProtoPtr, PI_SYM_ID, STATIC_SYM_COUNT, SymTable, static_sym_name,
+    BuiltinId, Capture, Chunk, FnProtoPtr, STATIC_SYM_COUNT, SymTable, static_sym_name,
 };
 #[cfg(feature = "std-value")]
 use crate::compiler::compile_program_parts;
@@ -28,12 +28,16 @@ use crate::error::{ErrRecorded, ErrorKind, ErrorRef, Limits, Span};
 use crate::math::MathFma;
 use crate::mem::{AllocCore, RawMap, RawStr, RawVec, WorkArena, fnv1a_bytes};
 use crate::parser::{parse_program_work, parse_type_expr_work};
-use crate::permissions::{Config, Permission, Permissions, builtin_module_permission};
+use crate::permissions::{
+    Config, Permission, Permissions, RIN_MATH_EXPORT_NAMES, RinMathExport,
+    builtin_module_permission, is_pure_builtin_module, lookup_rin_math_export,
+};
 use crate::pool::{Obj, Pool, RVal};
 use crate::typecheck::{
-    CheckOptions, FnSig, ModuleTypeEnv, TypeEnv, ValBinding, check_program_work,
-    check_rval_against_type, check_rval_against_type_expr, reject_fn_in_perm_type,
-    resolve_type_expr_perm, validate_boundary_type_expr,
+    CheckOptions, FnSig, ModuleTypeEnv, TY_F64, TypeEnv, ValBinding, check_program_work,
+    check_rval_against_type, check_rval_against_type_expr, math_unary_fn_sig,
+    math_unary_fn_type_node, reject_fn_in_perm_type, resolve_type_expr_perm,
+    validate_boundary_type_expr,
 };
 #[cfg(feature = "std-value")]
 use crate::value::Value;
@@ -208,15 +212,16 @@ impl ModuleTable {
         (0..names.len()).filter_map(move |i| vals[i].map(|_| names[i].as_str()))
     }
 
-    /// 候補提示用のモジュール名一覧（未登録の許可済み組み込みモジュールも含む）。
+    /// 候補提示用のモジュール名一覧（未登録の純粋組み込み・許可済み権限付き組み込みも含む）。
     pub(super) fn loaded_names_with_permissions(
         &self,
         permissions: Permissions,
     ) -> impl Iterator<Item = &str> {
+        let pending_math = self.get_val("rin:math").is_none().then_some("rin:math");
         let pending_io = (permissions.is_enabled(Permission::Io)
             && self.get_val(Permission::Io.module_path()).is_none())
         .then_some(Permission::Io.module_path());
-        self.loaded_names().chain(pending_io)
+        self.loaded_names().chain(pending_math).chain(pending_io)
     }
 
     pub(super) fn ensure_module(
@@ -355,14 +360,10 @@ pub(crate) fn global_slot(globals: &EnvSlots, id: u32) -> Option<RVal> {
     if let Some(v) = globals.get(id) {
         return Some(v);
     }
-    let idx = id as usize;
-    if idx < BuiltinId::ALL.len() {
-        Some(RVal::Builtin(BuiltinId::ALL[idx]))
-    } else if id == PI_SYM_ID {
-        Some(RVal::Float(std::f64::consts::PI))
-    } else {
-        None
-    }
+    BuiltinId::CORE_ALL
+        .get(id as usize)
+        .copied()
+        .map(RVal::Builtin)
 }
 
 fn global_bound_names<'a>(

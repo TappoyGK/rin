@@ -56,7 +56,7 @@ flowchart TD
 VM の `Op::GetGlobal(id)` は `Runner::lookup_global`（`rin/src/eval/runner.rs`）で次の順に名前を解決する（`eval_with` の初期束縛はコンパイル時に `Op::GetLocal` / `Op::GetCapture` へ解決済みのため、この経路には現れない）。
 
 1. **モジュール環境**: モジュール関数内（`active_module = Some(mod_id)`）なら、そのモジュールの環境 `modules.env(mod_id)`（`ModuleTable` 内）を参照する（ここでは未 `import` の他モジュールは参照しない：`[env.modules]`）。
-2. **大域環境**: `globals`（`EnvSlots`：組み込み・`pi`・読み込み段階で定義した変数と関数・読み込み段階で大域に `import` したモジュール別名および非修飾取り込み名）を参照する。読み込み段階での組み込み名の上書きや同名再定義は禁止されている。なお、読み込んだだけで大域に `import` していないモジュールは凍結後も自動公開しない（`[env.modules]`）。
+2. **大域環境**: `globals`（`EnvSlots`：組み込み・読み込み段階で定義した変数と関数・読み込み段階で大域に `import` したモジュール別名および非修飾取り込み名）を参照する。読み込み段階での組み込み名の上書きや同名再定義は禁止されている。なお、読み込んだだけで大域に `import` していないモジュールは凍結後も自動公開しない（`[env.modules]`）。
 3. **未定義エラー**: どれにも無ければ `unknown_name`（`[expr.name]`）を返し、その時点で可視な名前だけを候補として提示する。
 
 ```mermaid

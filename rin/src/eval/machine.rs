@@ -175,10 +175,129 @@ impl<'a> EnvState<'a> {
         }
     }
 
-    /// 許可済みの権限付き組み込みモジュールを未登録なら `TypeEnv` と `ModuleTable` へ登録する。
-    pub(super) fn ensure_enabled_builtin_modules(&mut self) -> Result<(), ErrRecorded> {
-        if self.permissions.is_enabled(Permission::Io) && self.modules.get_val("rin:io").is_none() {
-            self.register_empty_builtin_module(Permission::Io.module_path())?;
+    /// 指定パスの組み込みモジュール（純粋組み込み・許可済み権限付き組み込み）を未登録なら登録する。
+    pub(super) fn ensure_builtin_module(&mut self, path: &str) -> Result<(), ErrRecorded> {
+        if self.modules.get_val(path).is_some() {
+            return Ok(());
+        }
+        if path == "rin:math" {
+            return self.register_rin_math();
+        }
+        if let Some(perm) = builtin_module_permission(path)
+            && self.permissions.is_enabled(perm)
+        {
+            return self.register_empty_builtin_module(perm.module_path());
+        }
+        Ok(())
+    }
+
+    /// ソース先頭の `import` 列が参照する組み込みモジュールをオンデマンド登録する。
+    pub(super) fn ensure_builtin_modules_for_exprs(
+        &mut self,
+        exprs: &[crate::ast::Expr],
+    ) -> Result<(), ErrRecorded> {
+        for expr in exprs {
+            let crate::ast::ExprKind::Import(imp) = expr.kind else {
+                break;
+            };
+            let path = imp.as_ref().path.as_str();
+            if crate::lexer::is_builtin_module_path(path) {
+                self.ensure_builtin_module(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn register_rin_math(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:math";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let fn_ty = match self.type_env.alloc_type(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            math_unary_fn_type_node(),
+            Span::default(),
+        ) {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        let fn_sig = math_unary_fn_sig();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 6] = [("", RVal::Void); 6];
+        for (idx, &ename) in RIN_MATH_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let (vb, rval) = match lookup_rin_math_export(ename).expect("rin:math export") {
+                RinMathExport::Fn(bid) => (
+                    ValBinding {
+                        ty: fn_ty,
+                        fn_sig: Some(fn_sig),
+                    },
+                    RVal::Builtin(bid),
+                ),
+                RinMathExport::ConstF64(v) => (
+                    ValBinding {
+                        ty: TY_F64,
+                        fn_sig: None,
+                    },
+                    RVal::Float(v),
+                ),
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, rval);
+        }
+        let menv = ModuleTypeEnv {
+            name: RawStr::from_static(name),
+            exports_vals,
+            exports_types: RawMap::new(),
+            export_val_names,
+            export_type_names: RawVec::new(),
+        };
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
         }
         Ok(())
     }
@@ -371,14 +490,24 @@ impl<'a> EnvState<'a> {
 
     #[cfg(feature = "std-value")]
     pub(super) fn eval_building(&mut self, source: &str) -> Result<Value, Error> {
-        if self.ensure_enabled_builtin_modules().is_err() {
+        let mark = self.pool.work.mark(&self.pool.core);
+        let exprs =
+            match parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false) {
+                Ok(e) => e,
+                Err(_) => {
+                    self.pool.work.rewind(&mut self.pool.core, mark);
+                    return Err(self.pool.core.error.to_owned_error());
+                }
+            };
+        if self
+            .ensure_builtin_modules_for_exprs(exprs.as_slice())
+            .is_err()
+        {
+            self.pool.work.rewind(&mut self.pool.core, mark);
             return Err(self.pool.core.error.to_owned_error());
         }
-        let mark = self.pool.work.mark(&self.pool.core);
         let type_snap = self.type_env.snapshot();
         let res = (|| {
-            let exprs =
-                parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
             check_program_work(
                 exprs.as_slice(),
                 &mut self.type_env,
@@ -724,6 +853,13 @@ impl<'a> EnvState<'a> {
                 let _ = self.pool.core.err_oom(Span::default());
                 return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
             }
+        }
+        if self
+            .ensure_builtin_modules_for_exprs(combined.as_slice())
+            .is_err()
+        {
+            self.pool.work.rewind(&mut self.pool.core, mark);
+            return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
         }
         if check_program_work(
             combined.as_slice(),

@@ -92,11 +92,42 @@ pub struct Config {
     pub permissions: Permissions,
 }
 
-/// 組み込みモジュールパス（`rin:*`）に対応する権限を返す。未知のパスなら `None`。
+/// 組み込みモジュールパス（`rin:*`）に対応する権限を返す。純粋組み込みまたは未知のパスなら `None`。
 #[inline]
 pub(crate) fn builtin_module_permission(path: &str) -> Option<Permission> {
     match path {
         "rin:io" => Some(Permission::Io),
+        _ => None,
+    }
+}
+
+/// 権限不要で常時利用できる純粋組み込みモジュールかどうかを返す。
+#[inline]
+pub(crate) fn is_pure_builtin_module(path: &str) -> bool {
+    matches!(path, "rin:math")
+}
+
+/// `rin:math` の公開シンボル名一覧（ASCII 辞書順）。
+pub(crate) const RIN_MATH_EXPORT_NAMES: [&str; 6] = ["ceil", "cos", "floor", "pi", "sin", "sqrt"];
+
+/// `rin:math` の公開シンボル種別。
+#[derive(Clone, Copy)]
+pub(crate) enum RinMathExport {
+    Fn(crate::bytecode::BuiltinId),
+    ConstF64(f64),
+}
+
+/// `rin:math` の公開シンボルを名前で検索する。
+#[inline]
+pub(crate) fn lookup_rin_math_export(name: &str) -> Option<RinMathExport> {
+    use crate::bytecode::BuiltinId;
+    match name {
+        "ceil" => Some(RinMathExport::Fn(BuiltinId::Ceil)),
+        "cos" => Some(RinMathExport::Fn(BuiltinId::Cos)),
+        "floor" => Some(RinMathExport::Fn(BuiltinId::Floor)),
+        "pi" => Some(RinMathExport::ConstF64(std::f64::consts::PI)),
+        "sin" => Some(RinMathExport::Fn(BuiltinId::Sin)),
+        "sqrt" => Some(RinMathExport::Fn(BuiltinId::Sqrt)),
         _ => None,
     }
 }

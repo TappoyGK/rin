@@ -129,7 +129,7 @@ fn language_diagnostics_and_display() {
         ("(== 1 true)", ErrorKind::Type, "op.cmp"),
         ("(and 1 true)", ErrorKind::Type, "op.logic"),
         ("(as_i64 true)", ErrorKind::Type, "fn.convert"),
-        ("(abs -9223372036854775808)", ErrorKind::Runtime, "fn.math"),
+        ("(abs -9223372036854775808)", ErrorKind::Runtime, "fn.abs"),
         ("(sort [true false])", ErrorKind::Type, "fn.list"),
         ("(filter 1 [1])", ErrorKind::Type, "fn.list"),
         ("(match 1 (2 0))", ErrorKind::Type, "expr.match"),

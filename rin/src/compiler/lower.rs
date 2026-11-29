@@ -291,23 +291,38 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 )?;
             }
             ExprKind::Field { target, field } => {
-                let f_idx = self.add_string(field.as_str(), span)?;
-                self.push_step(
-                    steps,
-                    Step::EmitFlushed {
-                        op: Op::GetField(f_idx),
+                if let ExprKind::Ident(alias) = target.kind
+                    && let Some(export) =
+                        self.resolve_rin_math_export(alias.as_str(), field.as_str())
+                {
+                    match export {
+                        crate::permissions::RinMathExport::Fn(bid) => {
+                            self.emit_raw(Op::Builtin(bid), span)?;
+                        }
+                        crate::permissions::RinMathExport::ConstF64(val) => {
+                            let idx = self.add_float(val, span)?;
+                            self.emit_raw(Op::Float(idx), span)?;
+                        }
+                    }
+                } else {
+                    let f_idx = self.add_string(field.as_str(), span)?;
+                    self.push_step(
+                        steps,
+                        Step::EmitFlushed {
+                            op: Op::GetField(f_idx),
+                            span,
+                        },
                         span,
-                    },
-                    span,
-                )?;
-                self.push_step(
-                    steps,
-                    Step::Expr {
-                        expr: target.as_ref(),
-                        is_tail: false,
-                    },
-                    target.span,
-                )?;
+                    )?;
+                    self.push_step(
+                        steps,
+                        Step::Expr {
+                            expr: target.as_ref(),
+                            is_tail: false,
+                        },
+                        target.span,
+                    )?;
+                }
             }
             ExprKind::Index { target, index } => {
                 self.push_step(

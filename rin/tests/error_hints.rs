@@ -71,10 +71,7 @@ fn local_scope_and_closures() {
 
 #[test]
 fn globals_builtins_modules_and_private_names() {
-    assert_eq!(
-        hint("strt"),
-        "unknown name 'strt'; did you mean 'sort', 'sqrt'?"
-    );
+    assert_eq!(hint("strt"), "unknown name 'strt'; did you mean 'sort'?");
     assert_eq!(hint("rang"), "unknown name 'rang'; did you mean 'range'?");
     assert_eq!(
         hint("(def damage 1) damge"),

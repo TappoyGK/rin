@@ -293,10 +293,10 @@ impl<'a> TypeChecker<'_, 'a> {
             }
             BuiltinId::Abs => {
                 if args.len() != 1 {
-                    return Err(self.type_err("fn.math", span, "'abs' takes 1 argument"));
+                    return Err(self.type_err("fn.abs", span, "'abs' takes 1 argument"));
                 }
                 let t0 = self.check_expr(&args[0], expected)?;
-                self.require_numeric(t0, args[0].span, "fn.math")?;
+                self.require_numeric(t0, args[0].span, "fn.abs")?;
                 Ok(t0)
             }
 

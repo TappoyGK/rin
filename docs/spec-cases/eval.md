@@ -298,7 +298,8 @@ Point{z: 1 a: 2}.bad
 **入力：**
 
 ```rin
-[(sqrt 4.0) (floor 1.5) (ceil -1.5) (abs -2.0)]
+(import rin:math)
+[(math.sqrt 4.0) (math.floor 1.5) (math.ceil -1.5) (abs -2.0)]
 ```
 
 **期待結果：**
@@ -368,7 +369,8 @@ Point{z: 1 a: 2}.bad
 **入力：**
 
 ```rin
-[(sin 0.0) (cos 0.0) (sin (/ pi 2.0)) (cos pi)]
+(import rin:math)
+[(math.sin 0.0) (math.cos 0.0) (math.sin (/ math.pi 2.0)) (math.cos math.pi)]
 ```
 
 **期待結果：**
@@ -713,3 +715,40 @@ game.HitResult
 | 上限 | 結果 | 値 |
 |---|---|---|
 | 既定 | 値 | `(tuple 7 'io "rin:io")` |
+
+### eval-035 純粋組み込みモジュール rin:math の import と第 1 級関数値
+
+主根拠：`[fn.builtin-modules]`
+
+**入力：**
+
+```rin
+(import rin:math)
+(import rin:math as m)
+(import rin:math (floor))
+(tuple (abs -5) (m.ceil 1.2) (floor 1.8) (map math.sin [0.0 0.0]))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `(tuple 5 2.0 1.0 [0.0 0.0])` |
+
+### eval-036 未 import の sin 参照は型エラー
+
+主根拠：`[fn.math]`
+
+期待規則：`[expr.name]`
+
+**入力：**
+
+```rin
+(sin 0.0)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 型エラー | `—` |

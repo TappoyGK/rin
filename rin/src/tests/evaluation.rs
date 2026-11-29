@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 #[test]
 fn arithmetic_and_comptime_sine_table() {
     let src = r#"
-        (map (fn (i) (sin (/ (* 2.0 pi (as_f64 i)) 4.0))) (range 0 4))
+        (import rin:math)
+        (map (fn (i) (math.sin (/ (* 2.0 math.pi (as_f64 i)) 4.0))) (range 0 4))
     "#;
     let Value::List(ref xs) = eval(src).unwrap() else {
         panic!("expected list");

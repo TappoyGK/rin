@@ -30,7 +30,7 @@ impl<'a> TypeChecker<'a, '_> {
             } else {
                 let _ = write!(out, "unknown module '{path}'");
             }
-            crate::diagnostic::write_suggest(out, path, self.env.iter_module_names());
+            crate::diagnostic::write_suggest(out, path, self.env.iter_module_names_with_builtins());
             return Err(ErrRecorded);
         };
 

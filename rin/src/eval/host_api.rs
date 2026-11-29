@@ -63,11 +63,18 @@ impl EnvState<'_> {
     }
 
     pub(super) fn fn_sig_in(&self, mod_name: &str, fn_name: &str) -> Option<crate::FnSigRef<'_>> {
-        let (_, menv) = self.type_env.lookup_module(mod_name)?;
-        let h = crate::mem::fnv1a_bytes(fn_name.as_bytes());
-        let vb = menv.exports_vals.get_by(h, |k| k.as_str() == fn_name)?;
-        let sig = vb.fn_sig?;
-        Some(crate::FnSigRef::new(&self.type_env, sig))
+        if let Some((_, menv)) = self.type_env.lookup_module(mod_name) {
+            let h = crate::mem::fnv1a_bytes(fn_name.as_bytes());
+            let vb = menv.exports_vals.get_by(h, |k| k.as_str() == fn_name)?;
+            let sig = vb.fn_sig?;
+            return Some(crate::FnSigRef::new(&self.type_env, sig));
+        }
+        if mod_name == "rin:math"
+            && matches!(lookup_rin_math_export(fn_name), Some(RinMathExport::Fn(_)))
+        {
+            return Some(crate::FnSigRef::new(&self.type_env, math_unary_fn_sig()));
+        }
+        None
     }
 
     pub(super) fn type_of(&self, name: &str) -> Option<crate::TypeRef<'_>> {
@@ -76,10 +83,21 @@ impl EnvState<'_> {
     }
 
     pub(super) fn type_of_in(&self, mod_name: &str, name: &str) -> Option<crate::TypeRef<'_>> {
-        let (_, menv) = self.type_env.lookup_module(mod_name)?;
-        let h = crate::mem::fnv1a_bytes(name.as_bytes());
-        let vb = menv.exports_vals.get_by(h, |k| k.as_str() == name)?;
-        Some(crate::TypeRef::new(&self.type_env, vb.ty))
+        if let Some((_, menv)) = self.type_env.lookup_module(mod_name) {
+            let h = crate::mem::fnv1a_bytes(name.as_bytes());
+            let vb = menv.exports_vals.get_by(h, |k| k.as_str() == name)?;
+            return Some(crate::TypeRef::new(&self.type_env, vb.ty));
+        }
+        if mod_name == "rin:math" {
+            return match lookup_rin_math_export(name)? {
+                RinMathExport::ConstF64(_) => Some(crate::TypeRef::new(&self.type_env, TY_F64)),
+                RinMathExport::Fn(_) => Some(crate::TypeRef::new(
+                    &self.type_env,
+                    crate::typecheck::TY_FN_F64_TO_F64,
+                )),
+            };
+        }
+        None
     }
 
     pub(super) fn resolve_type(
@@ -308,14 +326,24 @@ impl EnvState<'_> {
 
     pub(super) fn eval_building_ref(&mut self, source: &str) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
-        if self.ensure_enabled_builtin_modules().is_err() {
+        let mark = self.pool.work.mark(&self.pool.core);
+        let exprs =
+            match parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false) {
+                Ok(e) => e,
+                Err(_) => {
+                    self.pool.work.rewind(&mut self.pool.core, mark);
+                    return Err(self.pool.core.error.as_ref());
+                }
+            };
+        if self
+            .ensure_builtin_modules_for_exprs(exprs.as_slice())
+            .is_err()
+        {
+            self.pool.work.rewind(&mut self.pool.core, mark);
             return Err(self.pool.core.error.as_ref());
         }
-        let mark = self.pool.work.mark(&self.pool.core);
         let type_snap = self.type_env.snapshot();
         let res = (|| {
-            let exprs =
-                parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
             check_program_work(
                 exprs.as_slice(),
                 &mut self.type_env,
@@ -669,6 +697,29 @@ impl EnvState<'_> {
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
+            if mod_name == "rin:math" {
+                let Some(exp) = lookup_rin_math_export(fn_name) else {
+                    let out = self.pool.core.error.begin_msg(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        Span::default(),
+                    );
+                    let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                    write_available(out, "exports", RIN_MATH_EXPORT_NAMES.into_iter());
+                    return Err(self.pool.core.error.as_ref());
+                };
+                return match exp {
+                    RinMathExport::Fn(bid) => self.call_rval_vals_ref(
+                        RVal::Builtin(bid),
+                        Some(math_unary_fn_sig()),
+                        args,
+                        frozen,
+                    ),
+                    RinMathExport::ConstF64(v) => {
+                        self.call_rval_vals_ref(RVal::Float(v), None, args, frozen)
+                    }
+                };
+            }
             if let Some(perm) = builtin_module_permission(mod_name) {
                 if !self.permissions.is_enabled(perm) {
                     let out = self.pool.core.error.begin_msg(

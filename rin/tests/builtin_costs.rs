@@ -263,7 +263,7 @@ fn strings_nested_equality_and_scalar_operations() {
         Value::Bool(true),
     );
     check("==", &[Value::Int(1), Value::Int(1)], 2, Value::Bool(true));
-    check("sqrt", &[Value::Float(4.0)], 1, Value::Float(2.0));
+    check("abs", &[Value::Float(-4.0)], 1, Value::Float(4.0));
 }
 
 #[test]

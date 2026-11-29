@@ -128,10 +128,10 @@ fn typed_defn_fn_and_def_syntax_and_eval() {
     }
 
     // 組み込み名の再定義メッセージには名前が含まれる（再レビュー指摘 2）
-    let err = eval("(def pi 1)").unwrap_err();
+    let err = eval("(def abs 1)").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.def");
-    assert_eq!(err.message, "cannot redefine builtin 'pi'");
+    assert_eq!(err.message, "cannot redefine builtin 'abs'");
 
     // 前の Builder::eval で import したモジュールの型を後続の評価で参照できる（再レビュー指摘 1）
     let mut alloc = HeapAllocator;

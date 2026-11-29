@@ -467,9 +467,14 @@ impl Runner<'_, '_> {
         args: &[RVal],
         span: Span,
     ) -> Result<RVal, ErrRecorded> {
+        let rule = if b == BuiltinId::Abs {
+            "fn.abs"
+        } else {
+            "fn.math"
+        };
         let [v] = args else {
             return Err(self.err_runtime_fmt(
-                "fn.math",
+                rule,
                 span,
                 format_args!("'{}' takes 1 argument", b.name()),
             ));
@@ -478,13 +483,13 @@ impl Runner<'_, '_> {
             return match v {
                 RVal::Int(n) => match n.checked_abs() {
                     Some(x) => Ok(RVal::Int(x)),
-                    None => Err(self.err_runtime("fn.math", span, "i64 overflow")),
+                    None => Err(self.err_runtime("fn.abs", span, "i64 overflow")),
                 },
                 RVal::Float(x) => Ok(RVal::Float(x.abs())),
                 other => {
                     let tname = other.type_name(self.pool);
                     Err(self.err_runtime_fmt(
-                        "fn.math",
+                        "fn.abs",
                         span,
                         format_args!("'abs' expects number, got {tname}"),
                     ))
