@@ -1,7 +1,7 @@
 //! 通常実行の速度と、2 MiBスタックの余裕を比較する手動ベンチマーク。
 //! cargo run -p rin --release --example cost_bench
 //! cargo run -p rin --example cost_bench -- stack 300
-use rin::{Builder, HeapAllocator, Limits, Machine, Value};
+use rin::{Builder, Config, HeapAllocator, Limits, Machine, Value};
 use std::{collections::BTreeMap, hint::black_box, time::Instant};
 
 fn main() {
@@ -10,7 +10,7 @@ fn main() {
         let n = args[2].parse::<i64>().unwrap();
         std::thread::Builder::new().stack_size(2 * 1024 * 1024).spawn(move || {
             let mut alloc = HeapAllocator;
-            let mut m = Builder::new(Limits { steps: usize::MAX, depth: usize::MAX, ..Limits::default() }, &mut alloc);
+            let mut m = Builder::new(Config { limits: Limits { steps: usize::MAX, depth: usize::MAX, ..Limits::default() }, ..Config::default() }, &mut alloc);
             m.eval("(defn mdeep (n) (if (== n 0) 0 (+ 1 (fold (fn (acc x) (mdeep (- n 1))) 0 [1]))))").unwrap();
             let mut m = m.freeze().unwrap();
             assert_eq!(m.call("mdeep", &[Value::Int(n)]).unwrap(), Value::Int(n));
@@ -19,9 +19,12 @@ fn main() {
     }
     let mut alloc = HeapAllocator;
     let mut m = Builder::new(
-        Limits {
-            steps: usize::MAX,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                steps: usize::MAX,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc,
     );
@@ -53,9 +56,12 @@ fn main() {
         ] {
             let mut alloc = HeapAllocator;
             let mut b = Builder::new(
-                Limits {
-                    steps: usize::MAX,
-                    ..Limits::default()
+                Config {
+                    limits: Limits {
+                        steps: usize::MAX,
+                        ..Limits::default()
+                    },
+                    ..Config::default()
                 },
                 &mut alloc,
             );

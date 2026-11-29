@@ -5,20 +5,16 @@ use std::fmt::Write;
 use super::*;
 
 impl<'a> Builder<'a> {
-    /// 読み込み段階の新しい環境を生成する。
-    pub fn new(limits: Limits, alloc: &'a mut dyn Allocator) -> Self {
-        Self::with_memory_config(limits, MemoryConfig::default(), alloc)
+    /// 実行上限・メモリ領域設定・権限許可集合を指定して読み込み段階の新しい環境を生成する。
+    pub fn new(config: Config, alloc: &'a mut dyn Allocator) -> Self {
+        Self {
+            inner: EnvState::new(config, alloc),
+        }
     }
 
-    /// 3 領域のブロック設定 (`MemoryConfig`) を指定して読み込み段階の環境を生成する。
-    pub fn with_memory_config(
-        limits: Limits,
-        memory: MemoryConfig,
-        alloc: &'a mut dyn Allocator,
-    ) -> Self {
-        Self {
-            inner: EnvState::with_memory_config(limits, memory, alloc),
-        }
+    /// この環境で許可されている権限付き組み込みモジュールの集合を返す。
+    pub fn permissions(&self) -> Permissions {
+        self.inner.permissions
     }
 
     /// 組み込み数学関数で積和融合（FMA）を使うかを設定する。既定は [`MathFma::Strict`]。
@@ -104,6 +100,11 @@ impl<'a> Builder<'a> {
 }
 
 impl<'a> Machine<'a> {
+    /// この環境で許可されている権限付き組み込みモジュールの集合を返す。
+    pub fn permissions(&self) -> Permissions {
+        self.inner.permissions
+    }
+
     /// 組み込み数学関数で積和融合（FMA）を使うかを設定する。既定は [`MathFma::Strict`]。
     pub fn set_math_fma(&mut self, mode: MathFma) {
         self.inner.math_fma = mode;
@@ -159,22 +160,60 @@ impl<'a> Machine<'a> {
 }
 
 impl<'a> EnvState<'a> {
-    pub(super) fn with_memory_config(
-        limits: Limits,
-        memory: MemoryConfig,
-        alloc: &'a mut dyn Allocator,
-    ) -> Self {
+    pub(super) fn new(config: Config, alloc: &'a mut dyn Allocator) -> Self {
         Self {
-            limits,
+            limits: config.limits,
+            permissions: config.permissions,
             math_fma: MathFma::default(),
-            pool: Pool::with_config(alloc, limits.memory_bytes, memory),
+            pool: Pool::with_config(alloc, config.limits.memory_bytes, config.memory),
             syms: SymTable::new(),
             globals: EnvSlots::new(),
             global_sigs: RawVec::new(),
             modules: ModuleTable::new(),
-            type_env: TypeEnv::new(),
+            type_env: TypeEnv::with_permissions(config.permissions),
             last_result: RVal::Void,
         }
+    }
+
+    /// 許可済みの権限付き組み込みモジュールを未登録なら `TypeEnv` と `ModuleTable` へ登録する。
+    pub(super) fn ensure_enabled_builtin_modules(&mut self) -> Result<(), ErrRecorded> {
+        if self.permissions.is_enabled(Permission::Io) && self.modules.get_val("rin:io").is_none() {
+            self.register_empty_builtin_module(Permission::Io.module_path())?;
+        }
+        Ok(())
+    }
+
+    fn register_empty_builtin_module(&mut self, name: &str) -> Result<(), ErrRecorded> {
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let Some(raw_name) = RawStr::from_perm(&mut self.pool.perm, &mut self.pool.core, name)
+        else {
+            return Err(self.pool.core.err_oom(Span::default()));
+        };
+        let menv = ModuleTypeEnv {
+            name: raw_name,
+            exports_vals: RawMap::new(),
+            exports_types: RawMap::new(),
+            export_val_names: RawVec::new(),
+            export_type_names: RawVec::new(),
+        };
+        self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        )?;
+        let mod_obj_id = match self.pool.alloc_module_owned(name, &[], Span::default()) {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -332,6 +371,9 @@ impl<'a> EnvState<'a> {
 
     #[cfg(feature = "std-value")]
     pub(super) fn eval_building(&mut self, source: &str) -> Result<Value, Error> {
+        if self.ensure_enabled_builtin_modules().is_err() {
+            return Err(self.pool.core.error.to_owned_error());
+        }
         let mark = self.pool.work.mark(&self.pool.core);
         let type_snap = self.type_env.snapshot();
         let res = (|| {

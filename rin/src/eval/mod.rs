@@ -26,13 +26,14 @@ use crate::diagnostic::{write_available, write_suggest};
 use crate::error::Error;
 use crate::error::{ErrRecorded, ErrorKind, ErrorRef, Limits, Span};
 use crate::math::MathFma;
-use crate::mem::{AllocCore, MemoryConfig, RawMap, RawStr, RawVec, WorkArena, fnv1a_bytes};
+use crate::mem::{AllocCore, RawMap, RawStr, RawVec, WorkArena, fnv1a_bytes};
 use crate::parser::{parse_program_work, parse_type_expr_work};
+use crate::permissions::{Config, Permission, Permissions, builtin_module_permission};
 use crate::pool::{Obj, Pool, RVal};
 use crate::typecheck::{
-    CheckOptions, FnSig, TypeEnv, ValBinding, check_program_work, check_rval_against_type,
-    check_rval_against_type_expr, reject_fn_in_perm_type, resolve_type_expr_perm,
-    validate_boundary_type_expr,
+    CheckOptions, FnSig, ModuleTypeEnv, TypeEnv, ValBinding, check_program_work,
+    check_rval_against_type, check_rval_against_type_expr, reject_fn_in_perm_type,
+    resolve_type_expr_perm, validate_boundary_type_expr,
 };
 #[cfg(feature = "std-value")]
 use crate::value::Value;
@@ -71,7 +72,13 @@ pub fn eval_with_allocator(
             ));
         }
     }
-    let mut builder = Builder::new(limits, alloc);
+    let mut builder = Builder::new(
+        Config {
+            limits,
+            ..Config::default()
+        },
+        alloc,
+    );
     for (k, ty, v) in bindings {
         builder.bind(k, *ty, v)?;
     }
@@ -201,6 +208,17 @@ impl ModuleTable {
         (0..names.len()).filter_map(move |i| vals[i].map(|_| names[i].as_str()))
     }
 
+    /// 候補提示用のモジュール名一覧（未登録の許可済み組み込みモジュールも含む）。
+    pub(super) fn loaded_names_with_permissions(
+        &self,
+        permissions: Permissions,
+    ) -> impl Iterator<Item = &str> {
+        let pending_io = (permissions.is_enabled(Permission::Io)
+            && self.get_val(Permission::Io.module_path()).is_none())
+        .then_some(Permission::Io.module_path());
+        self.loaded_names().chain(pending_io)
+    }
+
     pub(super) fn ensure_module(
         &mut self,
         pool: &mut Pool<'_>,
@@ -321,6 +339,7 @@ impl ModuleTable {
 
 pub(super) struct EnvState<'a> {
     limits: Limits,
+    permissions: Permissions,
     math_fma: MathFma,
     pool: Pool<'a>,
     syms: SymTable,

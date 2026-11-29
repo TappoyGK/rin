@@ -1,4 +1,4 @@
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits, Value};
 
 #[test]
 fn every_limit_releases_temporaries_and_preserves_bound_values() {
@@ -24,7 +24,7 @@ fn every_limit_releases_temporaries_and_preserves_bound_values() {
         let xs = Value::list(vec![Value::Int(3), Value::Int(1), Value::Int(2)]);
         let expected = {
             let mut alloc = HeapAllocator;
-            let mut m = Builder::new(Limits::default(), &mut alloc);
+            let mut m = Builder::new(Config::default(), &mut alloc);
             m.eval(schema_prelude).unwrap();
             m.bind("xs", "(list i64)", &xs).unwrap();
             m.eval(source).unwrap()
@@ -32,9 +32,12 @@ fn every_limit_releases_temporaries_and_preserves_bound_values() {
         for steps in 0..=100 {
             let mut alloc = HeapAllocator;
             let mut m = Builder::new(
-                Limits {
-                    steps,
-                    ..Limits::default()
+                Config {
+                    limits: Limits {
+                        steps,
+                        ..Limits::default()
+                    },
+                    ..Config::default()
                 },
                 &mut alloc,
             );
@@ -107,9 +110,12 @@ fn with_charges_original_fields_before_copying() {
             for steps in 0..=cost {
                 let mut alloc = HeapAllocator;
                 let mut m = Builder::new(
-                    Limits {
-                        steps,
-                        ..Limits::default()
+                    Config {
+                        limits: Limits {
+                            steps,
+                            ..Limits::default()
+                        },
+                        ..Config::default()
                     },
                     &mut alloc,
                 );

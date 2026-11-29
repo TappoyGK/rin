@@ -1,5 +1,5 @@
 //! 手動計測: cargo test -p rin --release --test builtin_cost_timing -- --ignored --nocapture
-use rin::{Builder, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, HeapAllocator, Limits, Value};
 use std::{hint::black_box, time::Instant};
 
 #[test]
@@ -25,9 +25,12 @@ fn time_per_step_at_100_and_10000_elements() {
         ] {
             let mut alloc = HeapAllocator;
             let mut m = Builder::new(
-                Limits {
-                    steps,
-                    ..Limits::default()
+                Config {
+                    limits: Limits {
+                        steps,
+                        ..Limits::default()
+                    },
+                    ..Config::default()
                 },
                 &mut alloc,
             );

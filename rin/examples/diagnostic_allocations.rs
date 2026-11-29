@@ -1,6 +1,6 @@
 //! cargo run --release --example diagnostic_allocations
 //! 同一ソースを各コミットで実行し、6 回目の呼び出しの alloc/realloc 回数を比較する。
-use rin::{Builder, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, HeapAllocator, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -48,7 +48,7 @@ fn measure(label: &str, _: usize, mut run: impl FnMut()) {
 
 fn eval_case(label: &str, source: &str, iterations: usize) {
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     machine.eval("(defn identity (x) x)").unwrap();
     measure(label, iterations, || {
         black_box(machine.eval(black_box(source)).unwrap());
@@ -119,7 +119,7 @@ fn main() {
     );
 
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     for i in 0..500 {
         machine
             .bind(

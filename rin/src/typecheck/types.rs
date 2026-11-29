@@ -119,6 +119,7 @@ static NEXT_ENV_ID: AtomicU64 = AtomicU64::new(1);
 /// 永続領域 (`PermArena`) に保持する型環境。
 pub(crate) struct TypeEnv {
     env_id: u64,
+    permissions: crate::permissions::Permissions,
     commit_seq: u64,
     types: RawVec<PermTypeNode>,
     boundary_ok: RawVec<bool>,
@@ -136,9 +137,15 @@ pub(crate) struct TypeEnv {
 }
 
 impl TypeEnv {
+    #[cfg(test)]
     pub(crate) fn new() -> Self {
+        Self::with_permissions(crate::permissions::Permissions::none())
+    }
+
+    pub(crate) fn with_permissions(permissions: crate::permissions::Permissions) -> Self {
         Self {
             env_id: NEXT_ENV_ID.fetch_add(1, Ordering::Relaxed),
+            permissions,
             commit_seq: 0,
             types: RawVec::new(),
             boundary_ok: RawVec::new(),
@@ -154,6 +161,11 @@ impl TypeEnv {
             root_import_slots: RawVec::new(),
             root_import_names: RawVec::new(),
         }
+    }
+
+    #[inline]
+    pub(crate) fn permissions(&self) -> crate::permissions::Permissions {
+        self.permissions
     }
 
     #[inline]

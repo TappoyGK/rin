@@ -4,10 +4,10 @@
 use std::ffi::CString;
 
 use rin::ffi::{
-    RinAllocator, RinErrorKind, RinTag, rin_as_ident, rin_drop, rin_eval, rin_free, rin_freeze,
-    rin_ident, rin_last_error, rin_limits_default, rin_new, rin_tag,
+    RinAllocator, RinErrorKind, RinTag, rin_as_ident, rin_config_default, rin_drop, rin_eval,
+    rin_free, rin_freeze, rin_ident, rin_last_error, rin_new, rin_tag,
 };
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Schema, Value, ValueTag, eval};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Schema, Value, ValueTag, eval};
 
 fn eval_datum_list(src: &str) -> Value {
     eval(&format!("(def _dl (list datum) {src}) _dl")).unwrap()
@@ -434,7 +434,7 @@ fn ident_operations_conversions_match_schema_and_ffi() {
 
     // Rust zero-heap API & Value import validation
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     let iv = b.val_ident("alpha").unwrap();
     assert_eq!(b.value_ref(iv).tag(), ValueTag::Ident);
     assert_eq!(b.value_ref(iv).as_ident(), Some("alpha"));
@@ -458,7 +458,7 @@ fn ident_operations_conversions_match_schema_and_ffi() {
     // C FFI
     unsafe {
         let m = rin_new(
-            rin_limits_default(),
+            rin_config_default(),
             RinAllocator {
                 ctx: std::ptr::null_mut(),
                 alloc: None,
@@ -513,7 +513,7 @@ fn tuple_syntax_and_display_roundtrip() {
 
     // Display 往復（Value と ValueRef の両方）
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     let schema_prefix = "(defschema P (struct P (x i64) (y i64))) (defschema E (struct E)) ";
     b.eval(schema_prefix).unwrap();
     for (src, expected_display) in [

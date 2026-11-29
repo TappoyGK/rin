@@ -1,5 +1,5 @@
 //! VM の既定深さを 2 MiB のネイティブスタック上で検証する。abort は子プロセスに隔離する。
-use rin::{Builder, ErrorKind, HeapAllocator, Limits};
+use rin::{Builder, Config, ErrorKind, HeapAllocator};
 
 fn chain(count: usize, builtin: &str, leaf: &str) -> String {
     let mut source = String::new();
@@ -50,7 +50,7 @@ fn default_depth_is_safe_on_two_mib_stack() {
                 let count = parts[1].parse::<usize>().unwrap();
                 let source = chain(count, parts[0], parts[2]);
                 let mut alloc = HeapAllocator;
-                let mut machine = Builder::new(Limits::default(), &mut alloc);
+                let mut machine = Builder::new(Config::default(), &mut alloc);
                 let (definitions, call) = source.rsplit_once('\n').unwrap();
                 machine.eval(definitions).unwrap();
                 let mut machine = machine.freeze().unwrap();
@@ -151,7 +151,7 @@ fn callback_arity_errors_release_owned_arguments() {
                 continue;
             }
             let mut alloc = HeapAllocator;
-            let mut machine = Builder::new(Limits::default(), &mut alloc);
+            let mut machine = Builder::new(Config::default(), &mut alloc);
             let live_before = machine.live_bytes();
             let args = " [\"owned\"]".repeat(argc);
             let error = machine.eval(&format!("({builtin}{args})")).unwrap_err();

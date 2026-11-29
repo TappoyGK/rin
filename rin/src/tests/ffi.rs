@@ -31,7 +31,7 @@ fn c_ffi_roundtrip_with_custom_allocator() {
         alloc: Some(c_alloc),
         dealloc: None,
     };
-    let m = ffi::rin_new(ffi::rin_limits_default(), alloc);
+    let m = ffi::rin_new(ffi::rin_config_default(), alloc);
     let input = [1i64, 2, 3, 4];
     let name = CString::new("xs").unwrap();
     let src = CString::new("(list->array (map (fn (x) (* x 10)) (array->list xs)))").unwrap();
@@ -66,7 +66,7 @@ fn c_ffi_list_library_roundtrip() {
     use std::ffi::CString;
 
     let m = ffi::rin_new(
-        ffi::rin_limits_default(),
+        ffi::rin_config_default(),
         ffi::RinAllocator {
             ctx: std::ptr::null_mut(),
             alloc: None,
@@ -117,7 +117,7 @@ fn c_ffi_struct_variant_field_extraction() {
     use std::ffi::CString;
 
     let m = ffi::rin_new(
-        ffi::rin_limits_default(),
+        ffi::rin_config_default(),
         ffi::RinAllocator {
             ctx: std::ptr::null_mut(),
             alloc: None,
@@ -172,7 +172,7 @@ fn c_ffi_call_and_struct_roundtrip() {
     use std::ffi::CString;
 
     let m = ffi::rin_new(
-        ffi::rin_limits_default(),
+        ffi::rin_config_default(),
         ffi::RinAllocator {
             ctx: std::ptr::null_mut(),
             alloc: None,

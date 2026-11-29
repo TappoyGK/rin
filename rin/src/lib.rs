@@ -16,6 +16,7 @@ pub mod math;
 #[allow(dead_code)]
 mod mem;
 mod parser;
+mod permissions;
 mod pool;
 #[cfg(feature = "std-value")]
 pub mod schema;
@@ -43,6 +44,7 @@ pub use imports::{
 pub use imports::{ImportSpec, ImportSpecKind, parse_imports};
 pub use math::MathFma;
 pub use mem::{MemoryConfig, RegionConfig};
+pub use permissions::{Config, Permission, Permissions};
 #[cfg(feature = "std-value")]
 pub use schema::Schema;
 pub use typecheck::{FnSigRef, TypeHandle, TypeRef};
