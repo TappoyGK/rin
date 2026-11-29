@@ -54,7 +54,14 @@ impl Parser<'_, '_, '_> {
             WorkTokenKind::Str(s) => Ok(Pattern::Str(s)),
             WorkTokenKind::Char(c) => Ok(Pattern::Char(c)),
             WorkTokenKind::Quote => {
-                let (name, _) = self.expect_ident("identifier after ''' in pattern")?;
+                let (name, span) = self.expect_ident("identifier after ''' in pattern")?;
+                if crate::lexer::is_literal_word(name.as_str()) {
+                    return Err(self.parse_err(
+                        "src.syntax",
+                        span,
+                        "expected identifier after ''' in pattern",
+                    ));
+                }
                 Ok(Pattern::Ident(name))
             }
             WorkTokenKind::Ident(name) => match name.as_str() {

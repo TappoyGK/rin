@@ -7,12 +7,14 @@ use crate::error::Error;
 use crate::error::Span;
 
 mod multiline;
+mod number;
 mod unicode;
 mod work;
 
 use multiline::BraceEntry;
 #[cfg(feature = "std-value")]
 use multiline::{MultilineCtx, MultilineScanErr};
+pub(crate) use number::check_invalid_number_at;
 pub(crate) use work::{WorkLexer, WorkToken, WorkTokenKind};
 
 #[cfg(feature = "std-value")]
@@ -264,6 +266,13 @@ impl<'a> Lexer<'a> {
                 }
             }
             b'.' => {
+                if self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
+                    return Err(Error::lex(
+                        "src.float",
+                        span,
+                        "float literal must have digits before '.'",
+                    ));
+                }
                 self.bump();
                 TokenKind::Dot
             }
@@ -301,7 +310,23 @@ impl<'a> Lexer<'a> {
                 self.bump();
                 self.lex_number(span, true)?
             }
-            _ if is_ident_start(b) => TokenKind::Ident(self.lex_ident(span)?),
+            b'-' if self.peek_at(1) == Some(b'.')
+                && self.peek_at(2).is_some_and(|c| c.is_ascii_digit()) =>
+            {
+                return Err(Error::lex(
+                    "src.float",
+                    span,
+                    "float literal must have digits before '.'",
+                ));
+            }
+            _ if is_ident_start(b) => {
+                let ident = self.lex_ident(span)?;
+                match ident.as_str() {
+                    "-inf" => TokenKind::Float(f64::NEG_INFINITY),
+                    "-nan" => TokenKind::Float(f64::NAN),
+                    _ => TokenKind::Ident(ident),
+                }
+            }
             _ => {
                 let ch = self.char_at(self.pos);
                 return Err(Error::lex(
@@ -735,94 +760,12 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_number(&mut self, span: Span, neg: bool) -> Result<TokenKind, Error> {
-        if !neg && self.peek() == Some(b'0') && matches!(self.peek_at(1), Some(b'x') | Some(b'X')) {
-            self.bump();
-            self.bump();
-            let mut hex = String::new();
-            while let Some(b) = self.peek() {
-                if b.is_ascii_hexdigit() {
-                    hex.push(b as char);
-                    self.bump();
-                } else if b == b'_' {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-            if hex.is_empty() {
-                return Err(Error::lex("src.int", span, "invalid hexadecimal literal"));
-            }
-            let n = i64::from_str_radix(&hex, 16)
-                .map_err(|_| Error::lex("src.int", span, "integer literal out of i64 range"))?;
-            return Ok(TokenKind::Int(n));
-        }
-
-        let mut buf = String::new();
-        if neg {
-            buf.push('-');
-        }
-        let mut is_float = false;
-
-        while let Some(b) = self.peek() {
-            if b.is_ascii_digit() {
-                buf.push(b as char);
-                self.bump();
-            } else if b == b'_' {
-                self.bump();
-            } else {
-                break;
-            }
-        }
-
-        if self.peek() == Some(b'.') && self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
-            is_float = true;
-            buf.push('.');
-            self.bump();
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() {
-                    buf.push(b as char);
-                    self.bump();
-                } else if b == b'_' {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-        }
-
-        if matches!(self.peek(), Some(b'e') | Some(b'E')) {
-            is_float = true;
-            buf.push('e');
-            self.bump();
-            if matches!(self.peek(), Some(b'+') | Some(b'-')) {
-                buf.push(self.bump().unwrap() as char);
-            }
-            let before = buf.len();
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() {
-                    buf.push(b as char);
-                    self.bump();
-                } else if b == b'_' {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-            if buf.len() == before {
-                return Err(Error::lex("src.float", span, "invalid float exponent"));
-            }
-        }
-
-        if is_float {
-            let x: f64 = buf
-                .parse()
-                .map_err(|_| Error::lex("src.float", span, "invalid float literal"))?;
-            Ok(TokenKind::Float(x))
-        } else {
-            let n: i64 = buf
-                .parse()
-                .map_err(|_| Error::lex("src.int", span, "integer literal out of i64 range"))?;
-            Ok(TokenKind::Int(n))
+        match self.lex_number_common(span, neg, number::FloatScratch::Heap) {
+            Ok(number::NumToken::Int(n)) => Ok(TokenKind::Int(n)),
+            Ok(number::NumToken::Float(x)) => Ok(TokenKind::Float(x)),
+            Err(number::NumLexErr::Int(msg)) => Err(Error::lex("src.int", span, msg)),
+            Err(number::NumLexErr::Float(msg)) => Err(Error::lex("src.float", span, msg)),
+            Err(number::NumLexErr::Oom) => unreachable!(),
         }
     }
 
@@ -864,7 +807,22 @@ pub(crate) fn is_valid_ident(s: &str) -> bool {
     let Some(&first) = bytes.first() else {
         return false;
     };
-    is_ident_start(first) && bytes[1..].iter().copied().all(is_ident_continue)
+    if !is_ident_start(first) || !bytes[1..].iter().copied().all(is_ident_continue) {
+        return false;
+    }
+    if first == b'-' && bytes.get(1).is_some_and(u8::is_ascii_digit) {
+        return false;
+    }
+    !is_literal_word(s)
+}
+
+/// `[src.ident]` がリテラルと定める綴り（識別子ではない）かどうかを判定する。
+#[inline]
+pub(crate) fn is_literal_word(s: &str) -> bool {
+    matches!(
+        s,
+        "true" | "false" | "none" | "inf" | "nan" | "-inf" | "-nan"
+    )
 }
 
 /// `[src.keywords]` の予約語（全 32 語）かどうかを判定する。
