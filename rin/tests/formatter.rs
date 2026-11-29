@@ -28,8 +28,12 @@ fn basic_whitespace_literals_comments_and_definitions() {
         "\"line1\\n  line2\"",
         "\"hello ${(+ 1  2)} world\"",
         "nan",
+        "-inf",
+        "-nan",
+        "0b1010_0101",
+        "0o7_55",
         "0xF_F",
-        "1_000e-2",
+        "1_000.0e-2",
     ] {
         assert_eq!(formatted(source), format!("{source}\n"));
     }

@@ -646,6 +646,7 @@ impl<'a> Scanner<'a> {
             return None;
         }
         let start = self.pos;
+        let saved = *self;
         self.bump_byte();
         while let Some(c) = self.peek() {
             if is_ident_continue(c) {
@@ -655,6 +656,11 @@ impl<'a> Scanner<'a> {
             }
         }
         let end = self.pos;
-        Some((&self.src[start..end], end))
+        let s = &self.src[start..end];
+        if matches!(s, "-inf" | "-nan") && self.peek() != Some(b'\'') {
+            *self = saved;
+            return None;
+        }
+        Some((s, end))
     }
 }

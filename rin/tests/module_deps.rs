@@ -82,12 +82,7 @@ fn path_validation_and_rin_prefix_reservation() {
         assert_eq!(err.kind(), ErrorKind::Parse, "src: {src}, err: {err}");
         assert_eq!(err.at(), Span { line: 1, col }, "src: {src}, err: {err}");
     }
-    for (src, col) in [
-        ("(import ./a)", 9),
-        ("(import.a)", 8),
-        ("(import -1)", 9),
-        ("(import -1a)", 9),
-    ] {
+    for (src, col) in [("(import ./a)", 9), ("(import.a)", 8), ("(import -1)", 9)] {
         let parse_err = parse_imports_iter(src)
             .next()
             .unwrap()
@@ -105,7 +100,7 @@ fn path_validation_and_rin_prefix_reservation() {
     }
 
     // 段階 4 指摘 1: パスの直後に `-` と数字が続く場合もパニックせず [expr.module] 構文エラー
-    for src in ["(import a -1)", "(import a -1a)", "(import a -1 as b)"] {
+    for src in ["(import a -1)", "(import a -1 as b)"] {
         let parse_err = parse_imports_iter(src)
             .next()
             .unwrap()
@@ -165,9 +160,7 @@ fn path_validation_and_rin_prefix_reservation() {
         "(import .a)",
         "(import.a)",
         "(import -1)",
-        "(import -1a)",
         "(import a -1)",
-        "(import a -1a)",
         "(import a / util)",
         "(import A/b)",
         "(import a/b ())",

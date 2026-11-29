@@ -146,6 +146,14 @@ impl Lexer<'_> {
                 }
             }
             b'.' => {
+                if self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
+                    return Err(core.err_str(
+                        "src.float",
+                        ErrorKind::Lex,
+                        span,
+                        "float literal must have digits before '.'",
+                    ));
+                }
                 self.bump();
                 WorkTokenKind::Dot
             }
@@ -183,7 +191,17 @@ impl Lexer<'_> {
                 self.bump();
                 self.lex_work_number(span, true, work, core)?
             }
-            _ if is_ident_start(b) => WorkTokenKind::Ident(self.lex_work_ident(span, work, core)?),
+            b'-' if self.peek_at(1) == Some(b'.')
+                && self.peek_at(2).is_some_and(|c| c.is_ascii_digit()) =>
+            {
+                return Err(core.err_str(
+                    "src.float",
+                    ErrorKind::Lex,
+                    span,
+                    "float literal must have digits before '.'",
+                ));
+            }
+            _ if is_ident_start(b) => self.lex_work_ident_or_special_float(span, work, core)?,
             _ => {
                 let ch = self.char_at(self.pos);
                 return Err(core.err_fmt(
@@ -382,12 +400,12 @@ impl Lexer<'_> {
         Ok(WorkTokenKind::Char(first))
     }
 
-    fn lex_work_ident(
+    fn lex_work_ident_or_special_float(
         &mut self,
         span: Span,
         work: &mut WorkArena,
         core: &mut AllocCore<'_>,
-    ) -> Result<RawStr, ErrRecorded> {
+    ) -> Result<WorkTokenKind, ErrRecorded> {
         let start = self.pos;
         while let Some(b) = self.peek() {
             if is_ident_continue(b) {
@@ -406,9 +424,13 @@ impl Lexer<'_> {
         }
         // SAFETY: `is_ident_continue` は ASCII のみなので有効な UTF-8。
         let s = unsafe { std::str::from_utf8_unchecked(&self.src[start..self.pos]) };
-        match RawStr::from_work(work, core, s) {
-            Some(r) => Ok(r),
-            None => Err(core.err_oom(span)),
+        match s {
+            "-inf" => Ok(WorkTokenKind::Float(f64::NEG_INFINITY)),
+            "-nan" => Ok(WorkTokenKind::Float(f64::NAN)),
+            _ => match RawStr::from_work(work, core, s) {
+                Some(r) => Ok(WorkTokenKind::Ident(r)),
+                None => Err(core.err_oom(span)),
+            },
         }
     }
 
@@ -850,231 +872,16 @@ impl Lexer<'_> {
         work: &mut WorkArena,
         core: &mut AllocCore<'_>,
     ) -> Result<WorkTokenKind, ErrRecorded> {
-        let mut stack_buf = [0u8; 128];
-        let mut stack_len = 0usize;
-        let mut heap_buf = RawVec::<u8>::new();
-        let mut spilled = false;
-
-        let push_byte = |b: u8,
-                         stack_buf: &mut [u8; 128],
-                         stack_len: &mut usize,
-                         heap_buf: &mut RawVec<u8>,
-                         spilled: &mut bool,
-                         work: &mut WorkArena,
-                         core: &mut AllocCore<'_>|
-         -> Result<(), ErrRecorded> {
-            if !*spilled {
-                if *stack_len < stack_buf.len() {
-                    stack_buf[*stack_len] = b;
-                    *stack_len += 1;
-                    return Ok(());
-                }
-                if heap_buf
-                    .extend_from_slice_work(work, core, &stack_buf[..*stack_len])
-                    .is_none()
-                {
-                    return Err(core.err_oom(span));
-                }
-                *spilled = true;
+        match self.lex_number_common(span, neg, Some((work, core))) {
+            Ok(super::number::NumToken::Int(n)) => Ok(WorkTokenKind::Int(n)),
+            Ok(super::number::NumToken::Float(x)) => Ok(WorkTokenKind::Float(x)),
+            Err(super::number::NumLexErr::Int(msg)) => {
+                Err(core.err_str("src.int", ErrorKind::Lex, span, msg))
             }
-            if heap_buf.push_work(work, core, b).is_none() {
-                return Err(core.err_oom(span));
+            Err(super::number::NumLexErr::Float(msg)) => {
+                Err(core.err_str("src.float", ErrorKind::Lex, span, msg))
             }
-            Ok(())
-        };
-
-        if !neg && self.peek() == Some(b'0') && matches!(self.peek_at(1), Some(b'x') | Some(b'X')) {
-            self.bump();
-            self.bump();
-            while let Some(b) = self.peek() {
-                if b.is_ascii_hexdigit() {
-                    push_byte(
-                        b,
-                        &mut stack_buf,
-                        &mut stack_len,
-                        &mut heap_buf,
-                        &mut spilled,
-                        work,
-                        core,
-                    )?;
-                    self.bump();
-                } else if b == b'_' {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-            let bytes = if spilled {
-                heap_buf.as_slice()
-            } else {
-                &stack_buf[..stack_len]
-            };
-            if bytes.is_empty() {
-                return Err(core.err_str(
-                    "src.int",
-                    ErrorKind::Lex,
-                    span,
-                    "invalid hexadecimal literal",
-                ));
-            }
-            // SAFETY: ASCII hex digits only.
-            let hex = unsafe { std::str::from_utf8_unchecked(bytes) };
-            let Ok(n) = i64::from_str_radix(hex, 16) else {
-                return Err(core.err_str(
-                    "src.int",
-                    ErrorKind::Lex,
-                    span,
-                    "integer literal out of i64 range",
-                ));
-            };
-            return Ok(WorkTokenKind::Int(n));
-        }
-
-        if neg {
-            push_byte(
-                b'-',
-                &mut stack_buf,
-                &mut stack_len,
-                &mut heap_buf,
-                &mut spilled,
-                work,
-                core,
-            )?;
-        }
-        let mut is_float = false;
-
-        while let Some(b) = self.peek() {
-            if b.is_ascii_digit() {
-                push_byte(
-                    b,
-                    &mut stack_buf,
-                    &mut stack_len,
-                    &mut heap_buf,
-                    &mut spilled,
-                    work,
-                    core,
-                )?;
-                self.bump();
-            } else if b == b'_' {
-                self.bump();
-            } else {
-                break;
-            }
-        }
-
-        if self.peek() == Some(b'.') && self.peek_at(1).is_some_and(|c| c.is_ascii_digit()) {
-            is_float = true;
-            push_byte(
-                b'.',
-                &mut stack_buf,
-                &mut stack_len,
-                &mut heap_buf,
-                &mut spilled,
-                work,
-                core,
-            )?;
-            self.bump();
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() {
-                    push_byte(
-                        b,
-                        &mut stack_buf,
-                        &mut stack_len,
-                        &mut heap_buf,
-                        &mut spilled,
-                        work,
-                        core,
-                    )?;
-                    self.bump();
-                } else if b == b'_' {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-        }
-
-        if matches!(self.peek(), Some(b'e') | Some(b'E')) {
-            is_float = true;
-            push_byte(
-                b'e',
-                &mut stack_buf,
-                &mut stack_len,
-                &mut heap_buf,
-                &mut spilled,
-                work,
-                core,
-            )?;
-            self.bump();
-            if matches!(self.peek(), Some(b'+') | Some(b'-')) {
-                let sign = self.bump().unwrap();
-                push_byte(
-                    sign,
-                    &mut stack_buf,
-                    &mut stack_len,
-                    &mut heap_buf,
-                    &mut spilled,
-                    work,
-                    core,
-                )?;
-            }
-            let before = if spilled { heap_buf.len() } else { stack_len };
-            while let Some(b) = self.peek() {
-                if b.is_ascii_digit() {
-                    push_byte(
-                        b,
-                        &mut stack_buf,
-                        &mut stack_len,
-                        &mut heap_buf,
-                        &mut spilled,
-                        work,
-                        core,
-                    )?;
-                    self.bump();
-                } else if b == b'_' {
-                    self.bump();
-                } else {
-                    break;
-                }
-            }
-            let after = if spilled { heap_buf.len() } else { stack_len };
-            if after == before {
-                return Err(core.err_str(
-                    "src.float",
-                    ErrorKind::Lex,
-                    span,
-                    "invalid float exponent",
-                ));
-            }
-        }
-
-        let bytes = if spilled {
-            heap_buf.as_slice()
-        } else {
-            &stack_buf[..stack_len]
-        };
-        // SAFETY: ASCII number chars only.
-        let s = unsafe { std::str::from_utf8_unchecked(bytes) };
-        if is_float {
-            let Ok(x) = s.parse::<f64>() else {
-                return Err(core.err_str(
-                    "src.float",
-                    ErrorKind::Lex,
-                    span,
-                    "invalid float literal",
-                ));
-            };
-            Ok(WorkTokenKind::Float(x))
-        } else {
-            let Ok(n) = s.parse::<i64>() else {
-                return Err(core.err_str(
-                    "src.int",
-                    ErrorKind::Lex,
-                    span,
-                    "integer literal out of i64 range",
-                ));
-            };
-            Ok(WorkTokenKind::Int(n))
+            Err(super::number::NumLexErr::Oom) => Err(core.err_oom(span)),
         }
     }
 }
