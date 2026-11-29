@@ -872,7 +872,7 @@ impl Lexer<'_> {
         work: &mut WorkArena,
         core: &mut AllocCore<'_>,
     ) -> Result<WorkTokenKind, ErrRecorded> {
-        match self.lex_number_common(span, neg, Some((work, core))) {
+        match self.lex_number_common(span, neg, super::number::FloatScratch::Work(work, core)) {
             Ok(super::number::NumToken::Int(n)) => Ok(WorkTokenKind::Int(n)),
             Ok(super::number::NumToken::Float(x)) => Ok(WorkTokenKind::Float(x)),
             Err(super::number::NumLexErr::Int(msg)) => {

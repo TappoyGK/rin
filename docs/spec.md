@@ -63,7 +63,7 @@ Rin は次のものを含まない。
 - `true`・`false`・`none`・`inf`・`nan`・`-inf`・`-nan` と完全一致する綴りはリテラルであり、識別子ではない。
 - それ以外は識別子の文字規則に従う（`_1`・`-info`・`-nanx`、および `'if` 等の予約語は識別子として有効）。
 
-この判定は `[fn.convert]` の `text->ident` および `[host.value]` の `Value::Ident`・`val_ident`・`rin_ident` にも共通適用する。
+この判定は `[fn.convert]` の `text->ident`、`[host.value]` の `Value::Ident`・`val_ident`、および `[host.argument]` の `rin_ident` にも共通適用する。
 
 **[src.keywords]** 次の 32 語は予約語である。
 

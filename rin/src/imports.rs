@@ -475,10 +475,14 @@ impl<'a> ImportsIter<'a> {
                 self.scanner.bump_byte(); // )
                 self.scanner.skip_ws_and_comments();
                 if self.scanner.peek() != Some(b')') {
+                    let sp = self.scanner.span();
+                    if let Some(err) = ImportParseError::invalid_num_at(src, self.scanner.pos, sp) {
+                        return Err(err);
+                    }
                     return Err(ImportParseError::new(
                         "src.syntax",
                         ErrorKind::Parse,
-                        self.scanner.span(),
+                        sp,
                         "expected ')'",
                     ));
                 }
@@ -572,10 +576,14 @@ impl<'a> ImportsIter<'a> {
                 };
                 self.scanner.skip_ws_and_comments();
                 if self.scanner.peek() != Some(b')') {
+                    let sp = self.scanner.span();
+                    if let Some(err) = ImportParseError::invalid_num_at(src, self.scanner.pos, sp) {
+                        return Err(err);
+                    }
                     return Err(ImportParseError::new(
                         "src.syntax",
                         ErrorKind::Parse,
-                        self.scanner.span(),
+                        sp,
                         "expected ')'",
                     ));
                 }
@@ -671,15 +679,16 @@ impl<'a> Scanner<'a> {
         if !is_ident_start(b) {
             return None;
         }
-        // `[src.int]`: `-` の直後に数字が続く場合は負の数値リテラルであり識別子ではない。
-        if b == b'-'
-            && self
-                .src
-                .as_bytes()
-                .get(self.pos + 1)
-                .is_some_and(u8::is_ascii_digit)
-        {
-            return None;
+        // `[src.int]` / `[src.float]`: `-` の直後に数字、または `.` と数字が続く場合は
+        // 数値リテラル（または不正な浮動小数点リテラル `-.5`）であり識別子ではない。
+        if b == b'-' {
+            let bytes = self.src.as_bytes();
+            if bytes.get(self.pos + 1).is_some_and(u8::is_ascii_digit)
+                || (bytes.get(self.pos + 1) == Some(&b'.')
+                    && bytes.get(self.pos + 2).is_some_and(u8::is_ascii_digit))
+            {
+                return None;
+            }
         }
         let start = self.pos;
         let saved = *self;

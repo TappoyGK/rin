@@ -713,3 +713,26 @@ fn arena_usage_plateaus_across_thousands_of_evaluations() {
     );
     drop(machine);
 }
+
+#[test]
+fn parse_imports_iter_is_zero_heap_even_on_long_underscore_float() {
+    let long_valid = format!("(import 1_0.{}5)", "0".repeat(256));
+    let long_overflow = format!("(import 1_0.{}5e400)", "0".repeat(256));
+    let long_after_alias = format!("(import a as 1_0.{}5)", "0".repeat(256));
+
+    forbid_heap(|| {
+        for src in [
+            "(import a) (import b as c) (import d (x y))",
+            "(import 1a)",
+            "(import -.5)",
+            "(import a as b.5)",
+            long_valid.as_str(),
+            long_overflow.as_str(),
+            long_after_alias.as_str(),
+        ] {
+            for item in rin::parse_imports_iter(src) {
+                let _ = item;
+            }
+        }
+    });
+}

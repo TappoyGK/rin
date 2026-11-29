@@ -16,6 +16,14 @@ pub(super) enum NumLexErr {
     Oom,
 }
 
+/// `_` を含む浮動小数点リテラルの 128 バイト超過時の退避先。
+pub(super) enum FloatScratch<'w, 'a> {
+    Work(&'w mut WorkArena, &'w mut AllocCore<'a>),
+    #[cfg_attr(not(feature = "std-value"), allow(dead_code))]
+    Heap,
+    StackOnly,
+}
+
 enum FloatSpill {
     Stack {
         buf: [u8; 128],
@@ -34,11 +42,7 @@ impl FloatSpill {
         }
     }
 
-    fn push(
-        &mut self,
-        b: u8,
-        work_ctx: &mut Option<(&mut WorkArena, &mut AllocCore<'_>)>,
-    ) -> Result<(), NumLexErr> {
+    fn push(&mut self, b: u8, scratch: &mut FloatScratch<'_, '_>) -> Result<(), NumLexErr> {
         match self {
             Self::Stack { buf, len } => {
                 if *len < buf.len() {
@@ -46,34 +50,38 @@ impl FloatSpill {
                     *len += 1;
                     return Ok(());
                 }
-                if let Some((work, core)) = work_ctx.as_mut() {
-                    let mut rv = RawVec::new();
-                    if rv
-                        .extend_from_slice_work(work, core, &buf[..*len])
-                        .is_none()
-                        || rv.push_work(work, core, b).is_none()
-                    {
-                        return Err(NumLexErr::Oom);
-                    }
-                    *self = Self::Work(rv);
-                    Ok(())
-                } else {
-                    #[cfg(feature = "std-value")]
-                    {
-                        let mut v = Vec::with_capacity(256);
-                        v.extend_from_slice(&buf[..*len]);
-                        v.push(b);
-                        *self = Self::Std(v);
+                match scratch {
+                    FloatScratch::Work(work, core) => {
+                        let mut rv = RawVec::new();
+                        if rv
+                            .extend_from_slice_work(work, core, &buf[..*len])
+                            .is_none()
+                            || rv.push_work(work, core, b).is_none()
+                        {
+                            return Err(NumLexErr::Oom);
+                        }
+                        *self = Self::Work(rv);
                         Ok(())
                     }
-                    #[cfg(not(feature = "std-value"))]
-                    {
-                        Err(NumLexErr::Oom)
+                    FloatScratch::Heap => {
+                        #[cfg(feature = "std-value")]
+                        {
+                            let mut v = Vec::with_capacity(256);
+                            v.extend_from_slice(&buf[..*len]);
+                            v.push(b);
+                            *self = Self::Std(v);
+                            Ok(())
+                        }
+                        #[cfg(not(feature = "std-value"))]
+                        {
+                            Err(NumLexErr::Oom)
+                        }
                     }
+                    FloatScratch::StackOnly => Err(NumLexErr::Oom),
                 }
             }
             Self::Work(rv) => {
-                let Some((work, core)) = work_ctx.as_mut() else {
+                let FloatScratch::Work(work, core) = scratch else {
                     unreachable!();
                 };
                 if rv.push_work(work, core, b).is_none() {
@@ -117,7 +125,7 @@ impl Lexer<'_> {
         &mut self,
         _span: Span,
         neg: bool,
-        mut work_ctx: Option<(&mut WorkArena, &mut AllocCore<'_>)>,
+        mut scratch: FloatScratch<'_, '_>,
     ) -> Result<NumToken, NumLexErr> {
         // 2進 (0b) / 8進 (0o) / 16進 (0x) 整数リテラル（小文字接頭辞のみ、先頭 `-` 可）
         if self.peek() == Some(b'0')
@@ -251,7 +259,7 @@ impl Lexer<'_> {
                 let mut fbuf = FloatSpill::new();
                 for &b in raw {
                     if b != b'_' {
-                        fbuf.push(b, &mut work_ctx)?;
+                        fbuf.push(b, &mut scratch)?;
                     }
                 }
                 fbuf.as_str().parse::<f64>()
@@ -382,7 +390,7 @@ pub(crate) fn check_invalid_number_at(
     };
     let mut lex = Lexer::new(src);
     lex.pos = start_pos;
-    match lex.lex_number_common(Span::default(), neg, None) {
+    match lex.lex_number_common(Span::default(), neg, FloatScratch::StackOnly) {
         Err(NumLexErr::Int(msg)) => Some(("src.int", msg)),
         Err(NumLexErr::Float(msg)) => Some(("src.float", msg)),
         Ok(_) | Err(NumLexErr::Oom) => None,

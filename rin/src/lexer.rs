@@ -760,7 +760,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_number(&mut self, span: Span, neg: bool) -> Result<TokenKind, Error> {
-        match self.lex_number_common(span, neg, None) {
+        match self.lex_number_common(span, neg, number::FloatScratch::Heap) {
             Ok(number::NumToken::Int(n)) => Ok(TokenKind::Int(n)),
             Ok(number::NumToken::Float(x)) => Ok(TokenKind::Float(x)),
             Err(number::NumLexErr::Int(msg)) => Err(Error::lex("src.int", span, msg)),
