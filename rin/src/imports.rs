@@ -51,6 +51,14 @@ impl ImportParseError {
         }
     }
 
+    fn invalid_num_at(src: &str, pos: usize, span: Span) -> Option<Self> {
+        let (rule, msg) = crate::lexer::check_invalid_number_at(src, pos)?;
+        Some(match rule {
+            "src.int" => Self::new("src.int", ErrorKind::Lex, span, msg),
+            _ => Self::new("src.float", ErrorKind::Lex, span, msg),
+        })
+    }
+
     /// 根拠となる仕様の規則名（角括弧なし）。
     pub fn rule(&self) -> &'static str {
         self.rule
@@ -67,6 +75,8 @@ impl ImportParseError {
         let msg = self.message.as_str();
         match self.rule {
             "src.ident" => crate::Error::new("src.ident", self.kind, self.at, msg),
+            "src.int" => crate::Error::new("src.int", self.kind, self.at, msg),
+            "src.float" => crate::Error::new("src.float", self.kind, self.at, msg),
             "src.keywords" => crate::Error::new("src.keywords", self.kind, self.at, msg),
             "expr.module" => crate::Error::new("expr.module", self.kind, self.at, msg),
             _ => crate::Error::new("src.syntax", self.kind, self.at, msg),
@@ -293,6 +303,9 @@ impl<'a> ImportsIter<'a> {
         let path_span = self.scanner.span();
         let path_start = self.scanner.pos;
         let Some((_, first_end)) = self.scanner.read_ident() else {
+            if let Some(err) = ImportParseError::invalid_num_at(src, path_start, path_span) {
+                return Err(err);
+            }
             return Err(ImportParseError::new(
                 "src.syntax",
                 ErrorKind::Parse,
@@ -314,7 +327,11 @@ impl<'a> ImportsIter<'a> {
             self.scanner.bump_byte(); // :
             let skipped = self.scanner.skip_ws_and_comments();
             let rest_span = self.scanner.span();
+            let rest_start = self.scanner.pos;
             let Some((_, rest_end)) = self.scanner.read_ident() else {
+                if let Some(err) = ImportParseError::invalid_num_at(src, rest_start, rest_span) {
+                    return Err(err);
+                }
                 return Err(ImportParseError::new(
                     "expr.module",
                     ErrorKind::Parse,
@@ -421,7 +438,13 @@ impl<'a> ImportsIter<'a> {
                         }
                         _ => {
                             let nspan = self.scanner.span();
+                            let nstart = self.scanner.pos;
                             let Some((name, _)) = self.scanner.read_ident() else {
+                                if let Some(err) =
+                                    ImportParseError::invalid_num_at(src, nstart, nspan)
+                                {
+                                    return Err(err);
+                                }
                                 return Err(ImportParseError::new(
                                     "src.syntax",
                                     ErrorKind::Parse,
@@ -470,7 +493,11 @@ impl<'a> ImportsIter<'a> {
             }
             Some(b) if is_ident_start(b) => {
                 let kw_span = self.scanner.span();
+                let kw_start = self.scanner.pos;
                 let Some((kw, _)) = self.scanner.read_ident() else {
+                    if let Some(err) = ImportParseError::invalid_num_at(src, kw_start, kw_span) {
+                        return Err(err);
+                    }
                     return Err(ImportParseError::new(
                         "expr.module",
                         ErrorKind::Parse,
@@ -498,6 +525,11 @@ impl<'a> ImportsIter<'a> {
                 let alias_span = self.scanner.span();
                 let alias_start = self.scanner.pos;
                 let Some((alias, alias_end)) = self.scanner.read_ident() else {
+                    if let Some(err) =
+                        ImportParseError::invalid_num_at(src, alias_start, alias_span)
+                    {
+                        return Err(err);
+                    }
                     return Err(ImportParseError::new(
                         "src.syntax",
                         ErrorKind::Parse,
@@ -551,10 +583,14 @@ impl<'a> ImportsIter<'a> {
                 kind
             }
             _ => {
+                let sp = self.scanner.span();
+                if let Some(err) = ImportParseError::invalid_num_at(src, self.scanner.pos, sp) {
+                    return Err(err);
+                }
                 return Err(ImportParseError::new(
                     "expr.module",
                     ErrorKind::Parse,
-                    self.scanner.span(),
+                    sp,
                     "expected ')', 'as', or '(' in import",
                 ));
             }

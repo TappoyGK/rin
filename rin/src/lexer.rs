@@ -14,6 +14,7 @@ mod work;
 use multiline::BraceEntry;
 #[cfg(feature = "std-value")]
 use multiline::{MultilineCtx, MultilineScanErr};
+pub(crate) use number::check_invalid_number_at;
 pub(crate) use work::{WorkLexer, WorkToken, WorkTokenKind};
 
 #[cfg(feature = "std-value")]

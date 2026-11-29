@@ -135,15 +135,13 @@ impl Lexer<'_> {
             return self.lex_radix_int(neg, radix);
         }
 
-        // 10進整数部を読み取りつつ、`_` の正当性と `u64` 値・float 用バッファの両方を更新する
-        let mut fbuf = FloatSpill::new();
-        if neg {
-            fbuf.push(b'-', &mut work_ctx)?;
-        }
+        // 呼び出し元は `-` を消費済み。リテラル全体の先頭はその 1 バイト前。
+        let num_start = self.pos - usize::from(neg);
         let mut val: u64 = 0;
         let mut int_overflow = false;
         let mut int_bad_underscore = false;
         let mut prev_underscore = false;
+        let mut has_underscore = false;
 
         while let Some(b) = self.peek() {
             if b.is_ascii_digit() {
@@ -154,9 +152,9 @@ impl Lexer<'_> {
                 } else {
                     int_overflow = true;
                 }
-                fbuf.push(b, &mut work_ctx)?;
                 self.bump();
             } else if b == b'_' {
+                has_underscore = true;
                 if prev_underscore {
                     int_bad_underscore = true;
                 }
@@ -173,7 +171,6 @@ impl Lexer<'_> {
                 return Err(NumLexErr::Float("invalid '_' in float literal"));
             }
             self.bump(); // '.'
-            fbuf.push(b'.', &mut work_ctx)?;
 
             // 小数点直後は 1 桁以上の 10 進数字が必須（`1.`・`1._5`・`1.e3` 等はエラー）
             match self.peek() {
@@ -189,9 +186,9 @@ impl Lexer<'_> {
             while let Some(b) = self.peek() {
                 if b.is_ascii_digit() {
                     prev_underscore = false;
-                    fbuf.push(b, &mut work_ctx)?;
                     self.bump();
                 } else if b == b'_' {
+                    has_underscore = true;
                     if prev_underscore {
                         return Err(NumLexErr::Float("consecutive '_' in float literal"));
                     }
@@ -208,9 +205,8 @@ impl Lexer<'_> {
             // 指数部（小文字 `e` のみ）
             if self.peek() == Some(b'e') {
                 self.bump(); // 'e'
-                fbuf.push(b'e', &mut work_ctx)?;
                 if matches!(self.peek(), Some(b'+' | b'-')) {
-                    fbuf.push(self.bump().unwrap(), &mut work_ctx)?;
+                    self.bump();
                 }
                 match self.peek() {
                     Some(b) if b.is_ascii_digit() => {}
@@ -225,9 +221,9 @@ impl Lexer<'_> {
                 while let Some(b) = self.peek() {
                     if b.is_ascii_digit() {
                         prev_underscore = false;
-                        fbuf.push(b, &mut work_ctx)?;
                         self.bump();
                     } else if b == b'_' {
+                        has_underscore = true;
                         if prev_underscore {
                             return Err(NumLexErr::Float("consecutive '_' in float exponent"));
                         }
@@ -250,7 +246,20 @@ impl Lexer<'_> {
                 return Err(NumLexErr::Float("invalid character after float literal"));
             }
 
-            let Ok(x) = fbuf.as_str().parse::<f64>() else {
+            let raw = &self.src[num_start..self.pos];
+            let parsed = if has_underscore {
+                let mut fbuf = FloatSpill::new();
+                for &b in raw {
+                    if b != b'_' {
+                        fbuf.push(b, &mut work_ctx)?;
+                    }
+                }
+                fbuf.as_str().parse::<f64>()
+            } else {
+                // SAFETY: ASCII の数値リテラル文字のみの区間。
+                unsafe { std::str::from_utf8_unchecked(raw) }.parse::<f64>()
+            };
+            let Ok(x) = parsed else {
                 return Err(NumLexErr::Float("invalid float literal"));
             };
             if !x.is_finite() {
@@ -347,5 +356,35 @@ fn finish_i64(val: u64, overflow: bool, neg: bool) -> Result<i64, NumLexErr> {
         Ok(val as i64)
     } else {
         Err(NumLexErr::Int("integer literal out of i64 range"))
+    }
+}
+
+/// `parse_imports` 向けに、指定バイト位置で始まる数値リテラルが字句エラーなら
+/// `Lexer` / `WorkLexer` と同じ規則名・メッセージを返す（有効な数値または非数値なら `None`）。
+pub(crate) fn check_invalid_number_at(
+    src: &str,
+    pos: usize,
+) -> Option<(&'static str, &'static str)> {
+    let bytes = src.as_bytes();
+    let &b = bytes.get(pos)?;
+    let (start_pos, neg) = match b {
+        b'0'..=b'9' => (pos, false),
+        b'-' if bytes.get(pos + 1).is_some_and(u8::is_ascii_digit) => (pos + 1, true),
+        b'.' if bytes.get(pos + 1).is_some_and(u8::is_ascii_digit) => {
+            return Some(("src.float", "float literal must have digits before '.'"));
+        }
+        b'-' if bytes.get(pos + 1) == Some(&b'.')
+            && bytes.get(pos + 2).is_some_and(u8::is_ascii_digit) =>
+        {
+            return Some(("src.float", "float literal must have digits before '.'"));
+        }
+        _ => return None,
+    };
+    let mut lex = Lexer::new(src);
+    lex.pos = start_pos;
+    match lex.lex_number_common(Span::default(), neg, None) {
+        Err(NumLexErr::Int(msg)) => Some(("src.int", msg)),
+        Err(NumLexErr::Float(msg)) => Some(("src.float", msg)),
+        Ok(_) | Err(NumLexErr::Oom) => None,
     }
 }
