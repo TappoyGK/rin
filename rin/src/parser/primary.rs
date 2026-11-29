@@ -402,19 +402,11 @@ impl Parser<'_, '_, '_> {
             ));
         }
 
-        // 先頭が '.' や '[' に続かない識別子の場合は特殊形式を確認する。
-        // ただし `import` に空白を挟んで '.' が続く場合（`(import ./a)` 等）は `import` 形式として読む。
+        // 先頭が予約語（特殊形式）のときは後続トークンによらず特殊形式として読む。
+        // 非予約語の識別子は '.' や隣接 '[' に続かない場合のみ特殊形式（check / check_eq 等）を確認する。
         let special = if let WorkTokenKind::Ident(head) = self.peek().kind {
             let next_tok = self.peek_next()?;
-            let is_plain_head = (head.as_str() == "import"
-                && !matches!(
-                    next_tok,
-                    Some(WorkToken {
-                        kind: WorkTokenKind::Dot,
-                        attached: true,
-                        ..
-                    })
-                ))
+            let is_plain_head = crate::lexer::is_keyword(head.as_str())
                 || (!matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
                     && !matches!(
                         next_tok,

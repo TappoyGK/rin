@@ -211,6 +211,8 @@ impl EnvState<'_> {
             def_types: RawVec<(RawStr, Span)>,
             exp_vals: RawVec<RawStr>,
             exp_types: RawVec<RawStr>,
+            exp_vals_set: RawMap<RawStr, ()>,
+            exp_types_set: RawMap<RawStr, ()>,
         }
 
         let n = modules.len();
@@ -292,7 +294,10 @@ impl EnvState<'_> {
             let mut imports: RawVec<(ImportExpr, Span)> = RawVec::new();
             let mut def_vals: RawVec<(RawStr, Span, bool)> = RawVec::new();
             let mut def_types: RawVec<(RawStr, Span)> = RawVec::new();
+            let mut def_vals_set: RawMap<RawStr, ()> = RawMap::new();
+            let mut def_types_set: RawMap<RawStr, ()> = RawMap::new();
             let mut explicit_exports: RawVec<(RawStr, Span)> = RawVec::new();
+            let mut explicit_exports_set: RawMap<RawStr, ()> = RawMap::new();
             let mut has_export = false;
             let mut seen_non_import = false;
 
@@ -323,13 +328,25 @@ impl EnvState<'_> {
                     }
                     ExprKind::Def(d) => {
                         seen_non_import = true;
+                        let dn = d.as_ref().name;
+                        let dh = fnv1a_bytes(dn.as_str().as_bytes());
                         if def_vals
                             .push_work(
                                 &mut self.pool.work,
                                 &mut self.pool.core,
-                                (d.as_ref().name, expr.span, false),
+                                (dn, expr.span, false),
                             )
                             .is_none()
+                            || def_vals_set
+                                .insert_work(
+                                    &mut self.pool.work,
+                                    &mut self.pool.core,
+                                    dh,
+                                    dn,
+                                    (),
+                                    |a, b| a.as_str() == b.as_str(),
+                                )
+                                .is_none()
                         {
                             self.pool.core.error.resolve_module(Some(name));
                             return Err(self.pool.core.err_oom(expr.span));
@@ -337,13 +354,25 @@ impl EnvState<'_> {
                     }
                     ExprKind::Defn(d) => {
                         seen_non_import = true;
+                        let dn = d.as_ref().name;
+                        let dh = fnv1a_bytes(dn.as_str().as_bytes());
                         if def_vals
                             .push_work(
                                 &mut self.pool.work,
                                 &mut self.pool.core,
-                                (d.as_ref().name, expr.span, true),
+                                (dn, expr.span, true),
                             )
                             .is_none()
+                            || def_vals_set
+                                .insert_work(
+                                    &mut self.pool.work,
+                                    &mut self.pool.core,
+                                    dh,
+                                    dn,
+                                    (),
+                                    |a, b| a.as_str() == b.as_str(),
+                                )
+                                .is_none()
                         {
                             self.pool.core.error.resolve_module(Some(name));
                             return Err(self.pool.core.err_oom(expr.span));
@@ -351,13 +380,21 @@ impl EnvState<'_> {
                     }
                     ExprKind::DefSchema(ds) => {
                         seen_non_import = true;
+                        let tn = ds.as_ref().name;
+                        let th = fnv1a_bytes(tn.as_str().as_bytes());
                         if def_types
-                            .push_work(
-                                &mut self.pool.work,
-                                &mut self.pool.core,
-                                (ds.as_ref().name, expr.span),
-                            )
+                            .push_work(&mut self.pool.work, &mut self.pool.core, (tn, expr.span))
                             .is_none()
+                            || def_types_set
+                                .insert_work(
+                                    &mut self.pool.work,
+                                    &mut self.pool.core,
+                                    th,
+                                    tn,
+                                    (),
+                                    |a, b| a.as_str() == b.as_str(),
+                                )
+                                .is_none()
                         {
                             self.pool.core.error.resolve_module(Some(name));
                             return Err(self.pool.core.err_oom(expr.span));
@@ -367,6 +404,7 @@ impl EnvState<'_> {
                         seen_non_import = true;
                         has_export = true;
                         for &en in names.as_slice() {
+                            let eh = fnv1a_bytes(en.as_str().as_bytes());
                             if explicit_exports
                                 .push_work(
                                     &mut self.pool.work,
@@ -374,6 +412,16 @@ impl EnvState<'_> {
                                     (en, expr.span),
                                 )
                                 .is_none()
+                                || explicit_exports_set
+                                    .insert_work(
+                                        &mut self.pool.work,
+                                        &mut self.pool.core,
+                                        eh,
+                                        en,
+                                        (),
+                                        |a, b| a.as_str() == b.as_str(),
+                                    )
+                                    .is_none()
                             {
                                 self.pool.core.error.resolve_module(Some(name));
                                 return Err(self.pool.core.err_oom(expr.span));
@@ -386,16 +434,15 @@ impl EnvState<'_> {
                 }
             }
 
-            // 明示 export 名が自モジュール内の宣言に存在するか先読み検査
+            // 明示 export 名が自モジュール内の宣言に存在するか先読み検査（O(1) 探索）
             for &(en, espan) in explicit_exports.as_slice() {
-                let in_val = def_vals
-                    .as_slice()
-                    .iter()
-                    .any(|(d, _, _)| d.as_str() == en.as_str());
-                let in_ty = def_types
-                    .as_slice()
-                    .iter()
-                    .any(|(t, _)| t.as_str() == en.as_str());
+                let eh = fnv1a_bytes(en.as_str().as_bytes());
+                let in_val = def_vals_set
+                    .get_by(eh, |k| k.as_str() == en.as_str())
+                    .is_some();
+                let in_ty = def_types_set
+                    .get_by(eh, |k| k.as_str() == en.as_str())
+                    .is_some();
                 if !in_val && !in_ty {
                     let e = self.pool.core.err_str(
                         "expr.module",
@@ -410,39 +457,59 @@ impl EnvState<'_> {
 
             let mut exp_vals: RawVec<RawStr> = RawVec::new();
             let mut exp_types: RawVec<RawStr> = RawVec::new();
+            let mut exp_vals_set: RawMap<RawStr, ()> = RawMap::new();
+            let mut exp_types_set: RawMap<RawStr, ()> = RawMap::new();
             for &(vn, _, _) in def_vals.as_slice() {
+                let vh = fnv1a_bytes(vn.as_str().as_bytes());
                 let exported = !has_export
-                    || explicit_exports
-                        .as_slice()
-                        .iter()
-                        .any(|(e, _)| e.as_str() == vn.as_str());
+                    || explicit_exports_set
+                        .get_by(vh, |k| k.as_str() == vn.as_str())
+                        .is_some();
                 if exported
-                    && !exp_vals
-                        .as_slice()
-                        .iter()
-                        .any(|x| x.as_str() == vn.as_str())
-                    && exp_vals
-                        .push_work(&mut self.pool.work, &mut self.pool.core, vn)
+                    && exp_vals_set
+                        .get_by(vh, |k| k.as_str() == vn.as_str())
                         .is_none()
+                    && (exp_vals_set
+                        .insert_work(
+                            &mut self.pool.work,
+                            &mut self.pool.core,
+                            vh,
+                            vn,
+                            (),
+                            |a, b| a.as_str() == b.as_str(),
+                        )
+                        .is_none()
+                        || exp_vals
+                            .push_work(&mut self.pool.work, &mut self.pool.core, vn)
+                            .is_none())
                 {
                     self.pool.core.error.resolve_module(Some(name));
                     return Err(self.pool.core.err_oom(Span::default()));
                 }
             }
             for &(tn, _) in def_types.as_slice() {
+                let th = fnv1a_bytes(tn.as_str().as_bytes());
                 let exported = !has_export
-                    || explicit_exports
-                        .as_slice()
-                        .iter()
-                        .any(|(e, _)| e.as_str() == tn.as_str());
+                    || explicit_exports_set
+                        .get_by(th, |k| k.as_str() == tn.as_str())
+                        .is_some();
                 if exported
-                    && !exp_types
-                        .as_slice()
-                        .iter()
-                        .any(|x| x.as_str() == tn.as_str())
-                    && exp_types
-                        .push_work(&mut self.pool.work, &mut self.pool.core, tn)
+                    && exp_types_set
+                        .get_by(th, |k| k.as_str() == tn.as_str())
                         .is_none()
+                    && (exp_types_set
+                        .insert_work(
+                            &mut self.pool.work,
+                            &mut self.pool.core,
+                            th,
+                            tn,
+                            (),
+                            |a, b| a.as_str() == b.as_str(),
+                        )
+                        .is_none()
+                        || exp_types
+                            .push_work(&mut self.pool.work, &mut self.pool.core, tn)
+                            .is_none())
                 {
                     self.pool.core.error.resolve_module(Some(name));
                     return Err(self.pool.core.err_oom(Span::default()));
@@ -458,6 +525,8 @@ impl EnvState<'_> {
                     def_types,
                     exp_vals,
                     exp_types,
+                    exp_vals_set,
+                    exp_types_set,
                 },
             );
         }
@@ -819,15 +888,13 @@ impl EnvState<'_> {
                                     let dinfo = infos.as_slice()[didx];
                                     (
                                         dinfo
-                                            .exp_vals
-                                            .as_slice()
-                                            .iter()
-                                            .any(|v| v.as_str() == sname),
+                                            .exp_vals_set
+                                            .get_by(sh, |k| k.as_str() == sname)
+                                            .is_some(),
                                         dinfo
-                                            .exp_types
-                                            .as_slice()
-                                            .iter()
-                                            .any(|t| t.as_str() == sname),
+                                            .exp_types_set
+                                            .get_by(sh, |k| k.as_str() == sname)
+                                            .is_some(),
                                     )
                                 } else {
                                     let (_, menv) =

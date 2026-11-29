@@ -63,24 +63,33 @@ fn path_validation_and_rin_prefix_reservation() {
         assert_eq!(err.rule(), "expr.module", "src: {bad_src}");
     }
 
-    // 指摘 1: `(import ./a)` / `(import .a)` も `import` 構文エラーとしてパスの位置で報告される
+    // 指摘 1 / 段階 2 指摘 5: `(import ./a)` / `(import .a)` / `(import.a)` や
+    // 特殊形式キーワード直後に `.` が続く形も未知名の型エラーではなく構文エラーとして報告される
     for (src, col) in [
         ("(import ./a)", 9),
         ("(import .a)", 9),
+        ("(import.a)", 8),
+        ("(import.a/b)", 8),
         ("(def w0 1) (import ./a)", 20),
+        ("(def.a 1)", 5),
+        ("(if.a 1 2 3)", 4),
+        ("(if . a 1 2 3)", 5),
+        ("(let.a (x 1) x)", 5),
     ] {
         let err = b
             .eval_ref(src)
             .expect_err(&format!("expected parse error for: {src}"));
-        assert_eq!(err.kind(), ErrorKind::Parse, "src: {src}");
-        assert_eq!(err.at(), Span { line: 1, col }, "src: {src}");
+        assert_eq!(err.kind(), ErrorKind::Parse, "src: {src}, err: {err}");
+        assert_eq!(err.at(), Span { line: 1, col }, "src: {src}, err: {err}");
     }
-    let parse_err = parse_imports_iter("(import ./a)")
-        .next()
-        .unwrap()
-        .expect_err("expected parse_imports_iter error for ./a");
-    assert_eq!(parse_err.kind, ErrorKind::Parse);
-    assert_eq!(parse_err.at, Span { line: 1, col: 9 });
+    for (src, col) in [("(import ./a)", 9), ("(import.a)", 8)] {
+        let parse_err = parse_imports_iter(src)
+            .next()
+            .unwrap()
+            .expect_err(&format!("expected parse_imports_iter error for {src}"));
+        assert_eq!(parse_err.kind, ErrorKind::Parse, "src: {src}");
+        assert_eq!(parse_err.at, Span { line: 1, col }, "src: {src}");
+    }
 
     // 指摘 6: `rin:core` の `and`/`or` 例外は置かず [src.keywords] で拒否
     let err = b.eval_ref("(import rin:core (and))").unwrap_err();
@@ -341,7 +350,8 @@ fn load_modules_deterministic_order_cycles_and_atomic_rollback() {
         err.message()
     );
 
-    // 指摘 3: 完全パスの ASCII 辞書順（同順位なら入力順によらず "a/first" が "z/second" より先に実行される）
+    // 指摘 3 / 段階 2 指摘 1: 完全パスの ASCII 辞書順
+    // 1) 依存なしの同順位で入力順によらず "a/first" が "z/second" より先に実行される
     let err = b
         .load_modules_ref(&[
             ("z/second", "(def x (/ 1 0))"),
@@ -350,6 +360,17 @@ fn load_modules_deterministic_order_cycles_and_atomic_rollback() {
         .unwrap_err();
     assert_eq!(err.rule(), "op.arith");
     assert_eq!(err.module(), Some("a/first"));
+
+    // 2) 後から準備完了になった "b" が、先に準備完了だった "z" より辞書順で前なら "a" -> "b" -> "z" の順で読み込まれる
+    let err = b
+        .load_modules_ref(&[
+            ("z", "(def x (/ 1 0))"),
+            ("b", "(import a) (def x (/ 1 0))"),
+            ("a", "(def x 1)"),
+        ])
+        .unwrap_err();
+    assert_eq!(err.rule(), "op.arith");
+    assert_eq!(err.module(), Some("b"));
 
     // 指摘 3: 本体実行前検査（非修飾衝突・自定義衝突・未公開列挙・未知 rin:）は
     // 別モジュールの `(def boom (/ 1 0))` より先に報告される
