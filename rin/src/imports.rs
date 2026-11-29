@@ -460,7 +460,9 @@ impl<'a> ImportsIter<'a> {
                                     "single quote '\\'' is not allowed in identifier",
                                 ));
                             }
-                            if is_keyword(name) {
+                            let allow_core_logic =
+                                path == "rin:core" && matches!(name, "and" | "or");
+                            if is_keyword(name) && !allow_core_logic {
                                 return Err(ImportParseError::fmt(
                                     "src.keywords",
                                     ErrorKind::Parse,

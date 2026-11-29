@@ -79,6 +79,9 @@ impl EnvState<'_> {
 
     pub(super) fn type_of(&self, name: &str) -> Option<crate::TypeRef<'_>> {
         let vb = self.type_env.lookup_root_val(name)?;
+        if matches!(self.type_env.get_type(vb.ty), PermTypeNode::Builtin(_)) {
+            return None;
+        }
         Some(crate::TypeRef::new(&self.type_env, vb.ty))
     }
 
@@ -86,6 +89,9 @@ impl EnvState<'_> {
         if let Some((_, menv)) = self.type_env.lookup_module(mod_name) {
             let h = crate::mem::fnv1a_bytes(name.as_bytes());
             let vb = menv.exports_vals.get_by(h, |k| k.as_str() == name)?;
+            if matches!(self.type_env.get_type(vb.ty), PermTypeNode::Builtin(_)) {
+                return None;
+            }
             return Some(crate::TypeRef::new(&self.type_env, vb.ty));
         }
         if mod_name == "rin:math" {
@@ -176,15 +182,6 @@ impl EnvState<'_> {
             );
             return Err(self.pool.core.error.as_ref());
         };
-        if id < STATIC_SYM_COUNT {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("cannot redefine builtin '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
-        }
         if self.globals.get(id).is_some() {
             self.record_bind_conflict(name);
             return Err(self.pool.core.error.as_ref());
@@ -254,15 +251,6 @@ impl EnvState<'_> {
             );
             return Err(self.pool.core.error.as_ref());
         };
-        if id < STATIC_SYM_COUNT {
-            self.pool.core.err_fmt(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format_args!("cannot redefine builtin '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
-        }
         if self.globals.get(id).is_some() {
             self.record_bind_conflict(name);
             return Err(self.pool.core.error.as_ref());
@@ -684,7 +672,11 @@ impl EnvState<'_> {
             write_suggest(out, fn_name, global_bound_names(&self.syms, &self.globals));
             return Err(self.pool.core.error.as_ref());
         };
-        let fn_sig = self.global_fn_sig(sym_id);
+        let fn_sig = self.global_fn_sig(sym_id).or_else(|| {
+            self.type_env
+                .lookup_root_val(fn_name)
+                .and_then(|vb| vb.fn_sig)
+        });
         self.call_rval_vals_ref(callee, fn_sig, args, frozen)
     }
 
@@ -697,6 +689,19 @@ impl EnvState<'_> {
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
+            if mod_name == "rin:core" {
+                let Some(bid) = lookup_rin_core_export(fn_name) else {
+                    let out = self.pool.core.error.begin_msg(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        Span::default(),
+                    );
+                    let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                    write_available(out, "exports", BuiltinId::CORE_ALL.iter().map(|b| b.name()));
+                    return Err(self.pool.core.error.as_ref());
+                };
+                return self.call_rval_vals_ref(RVal::Builtin(bid), None, args, frozen);
+            }
             if mod_name == "rin:math" {
                 let Some(exp) = lookup_rin_math_export(fn_name) else {
                     let out = self.pool.core.error.begin_msg(

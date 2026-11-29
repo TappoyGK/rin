@@ -169,6 +169,7 @@ impl<'a> EnvState<'a> {
             syms: SymTable::new(),
             globals: EnvSlots::new(),
             global_sigs: RawVec::new(),
+            shadowed_global_sigs: RawVec::new(),
             modules: ModuleTable::new(),
             type_env: TypeEnv::with_permissions(config.permissions),
             last_result: RVal::Void,
@@ -179,6 +180,9 @@ impl<'a> EnvState<'a> {
     pub(super) fn ensure_builtin_module(&mut self, path: &str) -> Result<(), ErrRecorded> {
         if self.modules.get_val(path).is_some() {
             return Ok(());
+        }
+        if path == "rin:core" {
+            return self.register_rin_core();
         }
         if path == "rin:math" {
             return self.register_rin_math();
@@ -204,6 +208,74 @@ impl<'a> EnvState<'a> {
             if crate::lexer::is_builtin_module_path(path) {
                 self.ensure_builtin_module(path)?;
             }
+        }
+        Ok(())
+    }
+
+    fn register_rin_core(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:core";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); STATIC_SYM_COUNT as usize] =
+            [("", RVal::Void); STATIC_SYM_COUNT as usize];
+        for (idx, &bid) in BuiltinId::CORE_ALL.iter().enumerate() {
+            let ename = bid.name();
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
+        runtime_exports.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let menv = ModuleTypeEnv {
+            name: RawStr::from_static(name),
+            exports_vals,
+            exports_types: RawMap::new(),
+            export_val_names,
+            export_type_names: RawVec::new(),
+        };
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
         }
         Ok(())
     }
@@ -345,7 +417,12 @@ impl<'a> EnvState<'a> {
                 None
             }
         } else {
-            None
+            let idx = sym_id as usize;
+            if idx < self.shadowed_global_sigs.len() {
+                self.shadowed_global_sigs.get_copy(idx)
+            } else {
+                None
+            }
         }
     }
 
@@ -353,20 +430,36 @@ impl<'a> EnvState<'a> {
         &mut self,
         exprs: &[crate::ast::Expr],
     ) -> Result<(), ErrRecorded> {
-        let mut max_idx = None::<usize>;
+        let mut max_dyn = None::<usize>;
+        let mut max_shadow = None::<usize>;
         for e in exprs {
             if let crate::ast::ExprKind::Defn(d) = &e.kind
                 && let Some(sym_id) = self.syms.get(d.name.as_str())
-                && sym_id >= STATIC_SYM_COUNT
             {
-                let idx = (sym_id - STATIC_SYM_COUNT) as usize;
-                max_idx = Some(max_idx.map_or(idx, |m| m.max(idx)));
+                if sym_id >= STATIC_SYM_COUNT {
+                    let idx = (sym_id - STATIC_SYM_COUNT) as usize;
+                    max_dyn = Some(max_dyn.map_or(idx, |m| m.max(idx)));
+                } else {
+                    let idx = sym_id as usize;
+                    max_shadow = Some(max_shadow.map_or(idx, |m| m.max(idx)));
+                }
             }
         }
-        if let Some(target) = max_idx {
+        if let Some(target) = max_dyn {
             while self.global_sigs.len() <= target {
                 if self
                     .global_sigs
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, None)
+                    .is_none()
+                {
+                    return Err(self.pool.core.err_oom(Span::default()));
+                }
+            }
+        }
+        if let Some(target) = max_shadow {
+            while self.shadowed_global_sigs.len() <= target {
+                if self
+                    .shadowed_global_sigs
                     .push_perm(&mut self.pool.perm, &mut self.pool.core, None)
                     .is_none()
                 {
@@ -381,14 +474,21 @@ impl<'a> EnvState<'a> {
         for e in exprs {
             if let crate::ast::ExprKind::Defn(d) = &e.kind
                 && let Some(sym_id) = self.syms.get(d.name.as_str())
-                && sym_id >= STATIC_SYM_COUNT
             {
-                let idx = (sym_id - STATIC_SYM_COUNT) as usize;
-                if let Some(slot) = self.global_sigs.as_mut_slice().get_mut(idx) {
-                    *slot = self
-                        .type_env
-                        .lookup_root_val(d.name.as_str())
-                        .and_then(|vb| vb.fn_sig);
+                let sig = self
+                    .type_env
+                    .lookup_root_val(d.name.as_str())
+                    .and_then(|vb| vb.fn_sig);
+                if sym_id >= STATIC_SYM_COUNT {
+                    let idx = (sym_id - STATIC_SYM_COUNT) as usize;
+                    if let Some(slot) = self.global_sigs.as_mut_slice().get_mut(idx) {
+                        *slot = sig;
+                    }
+                } else {
+                    let idx = sym_id as usize;
+                    if let Some(slot) = self.shadowed_global_sigs.as_mut_slice().get_mut(idx) {
+                        *slot = sig;
+                    }
                 }
             }
         }
@@ -412,14 +512,6 @@ impl<'a> EnvState<'a> {
                 "memory limit exceeded",
             ));
         };
-        if id < STATIC_SYM_COUNT {
-            return Err(Error::new(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format!("cannot redefine builtin '{name}'"),
-            ));
-        }
         if self.globals.get(id).is_some() {
             self.record_bind_conflict(name);
             return Err(self.pool.core.error.to_owned_error());
@@ -930,7 +1022,11 @@ impl<'a> EnvState<'a> {
             write_suggest(out, fn_name, global_bound_names(&self.syms, &self.globals));
             return Err(self.pool.core.error.to_owned_error());
         };
-        let fn_sig = self.global_fn_sig(sym_id);
+        let fn_sig = self.global_fn_sig(sym_id).or_else(|| {
+            self.type_env
+                .lookup_root_val(fn_name)
+                .and_then(|vb| vb.fn_sig)
+        });
         self.call_rval(callee, fn_sig, args, frozen)
     }
 

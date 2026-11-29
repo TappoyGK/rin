@@ -127,11 +127,11 @@ fn typed_defn_fn_and_def_syntax_and_eval() {
         assert_eq!(err.rule(), "type.expr", "{bad}: {err}");
     }
 
-    // 組み込み名の再定義メッセージには名前が含まれる（再レビュー指摘 2）
-    let err = eval("(def abs 1)").unwrap_err();
+    // 暗黙の core 名はトップレベル def で隠蔽でき、同一環境での再定義は [expr.def] で拒否
+    assert_eq!(eval("(def abs 1) abs").unwrap(), Value::Int(1));
+    let err = eval("(def abs 1) (def abs 2)").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.def");
-    assert_eq!(err.message, "cannot redefine builtin 'abs'");
 
     // 前の Builder::eval で import したモジュールの型を後続の評価で参照できる（再レビュー指摘 1）
     let mut alloc = HeapAllocator;

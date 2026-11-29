@@ -30,16 +30,6 @@ impl EnvState<'_> {
                         ImportKind::Tail { alias } => {
                             let aname = alias.as_str();
                             let ah = fnv1a_bytes(aname.as_bytes());
-                            if crate::bytecode::static_sym_id(aname).is_some() {
-                                return Err(self.pool.core.err_fmt(
-                                    "expr.module",
-                                    ErrorKind::Runtime,
-                                    ispan,
-                                    format_args!(
-                                        "cannot import module as '{aname}': conflicts with builtin"
-                                    ),
-                                ));
-                            }
                             if let Some((prev_path, prev_sp)) =
                                 aliases.get_by(ah, |k| k.as_str() == aname)
                             {
@@ -87,16 +77,6 @@ impl EnvState<'_> {
                         ImportKind::Alias { alias, alias_span } => {
                             let aname = alias.as_str();
                             let ah = fnv1a_bytes(aname.as_bytes());
-                            if crate::bytecode::static_sym_id(aname).is_some() {
-                                return Err(self.pool.core.err_fmt(
-                                    "expr.module",
-                                    ErrorKind::Runtime,
-                                    alias_span,
-                                    format_args!(
-                                        "cannot import module as '{aname}': conflicts with builtin"
-                                    ),
-                                ));
-                            }
                             if let Some((prev_path, prev_sp)) =
                                 aliases.get_by(ah, |k| k.as_str() == aname)
                             {
@@ -180,16 +160,6 @@ impl EnvState<'_> {
                                     ));
                                 }
                                 if has_val {
-                                    if crate::bytecode::static_sym_id(sname).is_some() {
-                                        return Err(self.pool.core.err_fmt(
-                                            "expr.module",
-                                            ErrorKind::Runtime,
-                                            item.span,
-                                            format_args!(
-                                                "cannot import '{sname}': conflicts with builtin"
-                                            ),
-                                        ));
-                                    }
                                     if let Some((prev_path, prev_sp)) =
                                         aliases.get_by(sh, |k| k.as_str() == sname)
                                     {
@@ -305,7 +275,9 @@ impl EnvState<'_> {
                                 };
                                 let sname = vraw.as_str();
                                 let sh = fnv1a_bytes(sname.as_bytes());
-                                if crate::bytecode::static_sym_id(sname).is_some() {
+                                if dep_str != "rin:core"
+                                    && crate::bytecode::static_sym_id(sname).is_some()
+                                {
                                     return Err(self.pool.core.err_fmt(
                                         "expr.module",
                                         ErrorKind::Runtime,

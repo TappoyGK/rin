@@ -206,6 +206,19 @@ impl EnvState<'_> {
         frozen: bool,
     ) -> Result<Value, Error> {
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
+            if mod_name == "rin:core" {
+                let Some(bid) = lookup_rin_core_export(fn_name) else {
+                    let out = self.pool.core.error.begin_msg(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        Span::default(),
+                    );
+                    let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                    write_available(out, "exports", BuiltinId::CORE_ALL.iter().map(|b| b.name()));
+                    return Err(self.pool.core.error.to_owned_error());
+                };
+                return self.call_rval(RVal::Builtin(bid), None, args, frozen);
+            }
             if mod_name == "rin:math" {
                 let Some(exp) = lookup_rin_math_export(fn_name) else {
                     let out = self.pool.core.error.begin_msg(

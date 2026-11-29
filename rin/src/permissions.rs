@@ -104,7 +104,17 @@ pub(crate) fn builtin_module_permission(path: &str) -> Option<Permission> {
 /// 権限不要で常時利用できる純粋組み込みモジュールかどうかを返す。
 #[inline]
 pub(crate) fn is_pure_builtin_module(path: &str) -> bool {
-    matches!(path, "rin:math")
+    matches!(path, "rin:core" | "rin:math")
+}
+
+/// `rin:core` の公開シンボルを名前で検索する。
+#[inline]
+pub(crate) fn lookup_rin_core_export(name: &str) -> Option<crate::bytecode::BuiltinId> {
+    crate::bytecode::static_sym_id(name).and_then(|id| {
+        crate::bytecode::BuiltinId::CORE_ALL
+            .get(id as usize)
+            .copied()
+    })
 }
 
 /// `rin:math` の公開シンボル名一覧（ASCII 辞書順）。

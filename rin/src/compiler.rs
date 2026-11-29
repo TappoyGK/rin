@@ -451,6 +451,41 @@ fn compile_program_inner<'a, 'p>(
         .iter()
         .take_while(|e| matches!(e.kind, ExprKind::Import(_)))
         .count();
+    let mut unit_shadowed_core = 0u64;
+    for e in exprs.iter().chain(body.iter()) {
+        match &e.kind {
+            ExprKind::Def(d) => {
+                if let Some(id) = crate::bytecode::static_sym_id(d.as_ref().name.as_str()) {
+                    unit_shadowed_core |= 1u64 << id;
+                }
+            }
+            ExprKind::Defn(d) => {
+                if let Some(id) = crate::bytecode::static_sym_id(d.as_ref().name.as_str()) {
+                    unit_shadowed_core |= 1u64 << id;
+                }
+            }
+            ExprKind::Import(imp) => {
+                let imp = imp.as_ref();
+                match imp.kind {
+                    crate::ast::ImportKind::Tail { alias }
+                    | crate::ast::ImportKind::Alias { alias, .. } => {
+                        if let Some(id) = crate::bytecode::static_sym_id(alias.as_str()) {
+                            unit_shadowed_core |= 1u64 << id;
+                        }
+                    }
+                    crate::ast::ImportKind::Names(names) if imp.path.as_str() != "rin:core" => {
+                        for item in names.as_slice() {
+                            if let Some(id) = crate::bytecode::static_sym_id(item.name.as_str()) {
+                                unit_shadowed_core |= 1u64 << id;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
     let mut compiler = Compiler {
         scopes,
         module,
@@ -462,6 +497,7 @@ fn compile_program_inner<'a, 'p>(
         name_table: None,
         initial: initial_ptr,
         top_imports: &exprs[..import_count],
+        unit_shadowed_core,
     };
     if exprs.is_empty() && body.is_empty() {
         compiler.emit_raw(Op::Void, Span::default())?;
@@ -525,6 +561,7 @@ struct Compiler<'a, 'p> {
     name_table: Option<NonNull<NameTable>>,
     initial: Option<NonNull<InitialBindingState<'a>>>,
     top_imports: &'a [Expr],
+    unit_shadowed_core: u64,
 }
 
 impl<'a, 'p> Compiler<'a, 'p> {
@@ -548,27 +585,41 @@ impl<'a, 'p> Compiler<'a, 'p> {
         false
     }
 
-    fn resolve_rin_math_export(
+    fn resolve_builtin_module_export(
         &self,
         alias: &str,
         field: &str,
     ) -> Option<crate::permissions::RinMathExport> {
-        let export = crate::permissions::lookup_rin_math_export(field)?;
+        let math_exp = crate::permissions::lookup_rin_math_export(field);
+        let core_exp = if math_exp.is_none() {
+            crate::permissions::lookup_rin_core_export(field)
+                .map(crate::permissions::RinMathExport::Fn)
+        } else {
+            None
+        };
+        if math_exp.is_none() && core_exp.is_none() {
+            return None;
+        }
         if self.has_lexical_binding(alias) {
             return None;
         }
-        let mut is_rin_math = false;
+        let target_path = if math_exp.is_some() {
+            "rin:math"
+        } else {
+            "rin:core"
+        };
+        let mut matched = false;
         for imp_expr in self.top_imports {
             if let ExprKind::Import(imp) = imp_expr.kind {
                 let imp = imp.as_ref();
-                if imp.path.as_str() == "rin:math" {
+                if imp.path.as_str() == target_path {
                     match imp.kind {
                         crate::ast::ImportKind::Tail { alias: a } if a.as_str() == alias => {
-                            is_rin_math = true;
+                            matched = true;
                             break;
                         }
                         crate::ast::ImportKind::Alias { alias: a, .. } if a.as_str() == alias => {
-                            is_rin_math = true;
+                            matched = true;
                             break;
                         }
                         _ => {}
@@ -576,16 +627,16 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 }
             }
         }
-        if !is_rin_math
+        if !matched
             && self.module.is_none()
             && let Some(sym_id) = self.syms.get(alias)
             && let Some(crate::pool::RVal::Obj(oid)) = self.globals.get(sym_id)
             && let crate::pool::Obj::Module { name, .. } = self.pool.get(oid)
-            && name.as_str() == "rin:math"
+            && name.as_str() == target_path
         {
-            is_rin_math = true;
+            matched = true;
         }
-        if is_rin_math { Some(export) } else { None }
+        if matched { math_exp.or(core_exp) } else { None }
     }
 
     #[cold]

@@ -27,5 +27,6 @@ pub(crate) use types::{
     BindingOrigin, FnSig, ModuleTypeEnv, PermTypeNode, SchemaDef, SchemaId, SchemaKind, TY_BOOL,
     TY_CHAR, TY_DATUM, TY_F64, TY_FN_F64_TO_F64, TY_I64, TY_IDENT, TY_TEXT, TY_VOID, TypeEnv,
     TypeEnvSnapshot, TypeId, ValBinding, VariantCase, math_unary_fn_sig, math_unary_fn_type_node,
+    ty_for_builtin,
 };
 pub(crate) use work_types::TYPECHECK_WORK_MULTIPLIER;

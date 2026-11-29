@@ -116,16 +116,19 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     assert_eq!(e.rule(), "expr.def");
     assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    // 組み込み名の上書き禁止（def / defn / bind / load_module）
-    let e = b.eval("(def map 1)").unwrap_err();
+    // 暗黙の core 名は明示束縛で隠蔽でき、隠蔽後の同名再定義は衝突エラーになる
+    b.eval("(def map 1)").unwrap();
+    let e = b.eval("(def map 2)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.def");
 
-    let e = b.eval("(defn + ((x i64)) -> i64 x)").unwrap_err();
+    b.eval("(defn reverse ((x i64)) -> i64 x)").unwrap();
+    let e = b.eval("(defn reverse ((x i64)) -> i64 x)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.defn");
 
-    let e = b.bind("abs", "i64", &Value::Int(3)).unwrap_err();
+    b.bind("abs", "i64", &Value::Int(3)).unwrap();
+    let e = b.bind("abs", "i64", &Value::Int(4)).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.def");
     assert_eq!((e.at.line, e.at.col), (0, 0));
@@ -166,11 +169,14 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     assert_eq!(e.rule(), "expr.module");
     assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    // モジュール内の重複定義・組み込み上書き・値↔import 衝突は拒否
+    // モジュール内の重複定義・値↔import 衝突は拒否（core 名の隠蔽自体は許可し、重複のみ拒否）
     let e = b.load_module("dup_m", "(def x 1) (def x 2)").unwrap_err();
     assert_eq!(e.rule(), "expr.def");
     let e = b
-        .load_module("bi_m", "(defn map ((x i64)) -> i64 x)")
+        .load_module(
+            "bi_m",
+            "(defn map ((x i64)) -> i64 x) (defn map ((x i64)) -> i64 x)",
+        )
         .unwrap_err();
     assert_eq!(e.rule(), "expr.defn");
     let e = b

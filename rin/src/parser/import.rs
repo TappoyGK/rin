@@ -114,7 +114,9 @@ impl Parser<'_, '_, '_> {
                         ));
                     }
                     let (name, nspan) = self.expect_ident("imported symbol name")?;
-                    if crate::lexer::is_keyword(name.as_str()) {
+                    let allow_core_logic =
+                        path.as_str() == "rin:core" && matches!(name.as_str(), "and" | "or");
+                    if crate::lexer::is_keyword(name.as_str()) && !allow_core_logic {
                         return Err(self.parse_err_fmt(
                             "src.keywords",
                             nspan,

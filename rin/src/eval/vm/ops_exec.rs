@@ -742,17 +742,9 @@ impl Runner<'_, '_> {
         &mut self,
         id: u32,
         val: RVal,
-        path: &str,
+        _path: &str,
         span: Span,
     ) -> Result<(), ErrRecorded> {
-        if id < crate::bytecode::STATIC_SYM_COUNT {
-            let name = self.syms.name(id).unwrap_or("?");
-            return Err(self.err_runtime_fmt(
-                "expr.module",
-                span,
-                format_args!("cannot import '{name}' from '{path}': conflicts with builtin"),
-            ));
-        }
         if let Some(mod_id) = self.active_module {
             if self.modules.env(mod_id).get(id).is_some() {
                 // 型検査で同一対象の再取り込みのみ通過しているため無操作とする。

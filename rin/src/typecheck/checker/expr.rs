@@ -279,12 +279,8 @@ impl<'a> TypeChecker<'a, '_> {
                                 );
                                 return Err(ErrRecorded);
                             };
-                            self.wpool.alloc_node(
-                                self.work,
-                                self.core,
-                                WorkTypeNode::Perm(vb.ty),
-                                fspan,
-                            )?
+                            let node = self.val_binding_node(vb.ty);
+                            self.wpool.alloc_node(self.work, self.core, node, fspan)?
                         }
                         WorkTypeNode::Schema(sid) => {
                             self.lookup_struct_field_type(sid, f.as_str(), fspan, "expr.field")?

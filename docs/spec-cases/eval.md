@@ -398,23 +398,24 @@ Point{z: 1 a: 2}.bad
 |---|---|---|
 | 既定 | 実行時エラー | `—` |
 
-### eval-020 組み込み名の上書き（defn）は実行時エラー
+### eval-020 トップレベル defn による core 名の隠蔽と rin:core 参照
 
-主根拠：`[expr.defn]`
-
-期待規則：`[expr.defn]`
+主根拠：`[fn.rin-core]`
 
 **入力：**
 
 ```rin
-(defn + ((a i64) (b i64)) -> i64 0)
+(import rin:core)
+(defschema Deck (struct Deck (cards (list i64))))
+(defn len ((d Deck)) -> i64 (core.len d.cards))
+(len Deck { cards: [10 20 30] })
 ```
 
 **期待結果：**
 
 | 上限 | 結果 | 値 |
 |---|---|---|
-| 既定 | 実行時エラー | `—` |
+| 既定 | 値 | `3` |
 
 ### eval-021 let による大域束縛と組み込み名のシャドーイングは許可する
 
@@ -752,3 +753,67 @@ game.HitResult
 | 上限 | 結果 | 値 |
 |---|---|---|
 | 既定 | 型エラー | `—` |
+
+### eval-037 同一評価単位の def 定義前参照は暗黙の core へフォールバックしない
+
+主根拠：`[expr.def]`
+
+期待規則：`[expr.name]`
+
+**入力：**
+
+```rin
+(def n (len [1 2]))
+(def len 10)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 型エラー | `—` |
+
+### eval-038 as * による core 名衝突は列挙取り込みの順序によらず拒否する
+
+主根拠：`[expr.module]`
+
+期待規則：`[expr.module]`
+
+**モジュール `deck`：**
+
+```rin
+(defn len ((x i64)) -> i64 x)
+```
+
+**入力：**
+
+```rin
+(import deck (len))
+(import deck as *)
+(len 1)
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 実行時エラー | `—` |
+
+### eval-039 core.and は通常関数呼び出しとして短絡評価しない
+
+主根拠：`[fn.rin-core]`
+
+期待規則：`[op.arith]`
+
+**入力：**
+
+```rin
+(import rin:core)
+(core.and false (== (/ 1 0) 1))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 実行時エラー | `—` |
