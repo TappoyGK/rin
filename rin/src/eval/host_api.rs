@@ -982,16 +982,6 @@ impl TypeArg for crate::TypeHandle {
         source: &str,
         bindings: &[(&str, Self, crate::Value)],
     ) -> Result<crate::Value, crate::Error> {
-        for (name, _, _) in bindings {
-            if crate::lexer::is_keyword(name) {
-                return Err(crate::Error::new(
-                    "src.keywords",
-                    ErrorKind::Runtime,
-                    Span::default(),
-                    format!("cannot bind reserved keyword '{name}'"),
-                ));
-            }
-        }
         let mut imported: Vec<(&str, crate::TypeHandle, Val)> = Vec::with_capacity(bindings.len());
         for (name, ty, val) in bindings {
             match machine.inner.pool.import(val, Span::default()) {
@@ -1000,6 +990,16 @@ impl TypeArg for crate::TypeHandle {
                     let err = machine.inner.pool.core.error.to_owned_error();
                     for (_, _, v) in imported {
                         machine.inner.pool.release_val(v.0);
+                    }
+                    for (bname, _, _) in bindings {
+                        if crate::lexer::is_keyword(bname) {
+                            return Err(crate::Error::new(
+                                "src.keywords",
+                                ErrorKind::Runtime,
+                                Span::default(),
+                                format!("cannot bind reserved keyword '{bname}'"),
+                            ));
+                        }
                     }
                     return Err(err);
                 }

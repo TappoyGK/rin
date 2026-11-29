@@ -318,6 +318,32 @@ fn std_value_host_api_rejects_keywords() {
     assert_eq!(err.kind, ErrorKind::Runtime);
     assert_eq!(err.rule(), "src.keywords");
     assert_eq!(err.at, Span::default());
+
+    // TypeHandle 版 eval_with で先行束縛の pool.import が OOM 失敗しても、後ろに予約語があれば [src.keywords] が返る
+    let mut small_alloc = HeapAllocator;
+    let mut small_builder = Builder::new(
+        Limits {
+            memory_bytes: 256 * 1024,
+            ..Limits::default()
+        },
+        &mut small_alloc,
+    );
+    let ty_text = small_builder.resolve_type("text").expect("resolve text");
+    let ty_small_i64 = small_builder.resolve_type("i64").expect("resolve i64");
+    let mut small_machine = small_builder.freeze().unwrap();
+    let big_text = Value::Text("a".repeat(4 * 1024 * 1024).into());
+    let err = small_machine
+        .eval_with(
+            "7",
+            &[
+                ("a", ty_text, big_text),
+                ("if", ty_small_i64, Value::Int(1)),
+            ],
+        )
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Runtime);
+    assert_eq!(err.rule(), "src.keywords");
+    assert_eq!(err.at, Span::default());
 }
 
 #[test]
