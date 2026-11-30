@@ -222,10 +222,11 @@ impl MultilineWait {
                     }
                     if c == b'\\' {
                         // 文字リテラル: `\u{...}` / 名前付き文字 / 単一文字
+                        // 閉じ `"""` が見つかるまで字句解析器は「未閉鎖」を優先するため、
+                        // ここでは `DefiniteError` にせず読み飛ばして待ち続ける。
                         p += 1;
                         if p >= b.len() || b[p] == b'\n' || b[p] == b'\r' {
-                            self.scanned_up_to = p;
-                            return WaitStep::DefiniteError;
+                            continue;
                         }
                         if b[p] == b'u' && b.get(p + 1) == Some(&b'{') {
                             p += 2;
@@ -234,9 +235,6 @@ impl MultilineWait {
                             }
                             if b.get(p) == Some(&b'}') {
                                 p += 1;
-                            } else {
-                                self.scanned_up_to = p;
-                                return WaitStep::DefiniteError;
                             }
                         } else if let Some(ch) = input[p..].chars().next() {
                             p += ch.len_utf8();
@@ -409,6 +407,119 @@ impl IncompleteScanner {
 #[cfg(feature = "std-value")]
 pub fn is_incomplete_input(input: &str) -> bool {
     IncompleteScanner::new().feed(input)
+}
+
+#[cfg(all(test, feature = "std-value"))]
+mod incomplete_scanner_tests {
+    use super::*;
+
+    /// 毎回入力全体を字句解析する参照実装。
+    fn reference_is_incomplete(input: &str) -> bool {
+        let mut lexer = Lexer::new(input);
+        let mut braces = Vec::new();
+        let mut delims: Vec<u8> = Vec::new();
+        loop {
+            match lexer.next_token(&mut braces) {
+                Ok(tok) => match tok.kind {
+                    TokenKind::LParen => delims.push(b')'),
+                    TokenKind::LBracket => delims.push(b']'),
+                    TokenKind::LBrace => delims.push(b'}'),
+                    TokenKind::RParen => {
+                        if delims.pop() != Some(b')') {
+                            return false;
+                        }
+                    }
+                    TokenKind::RBracket => {
+                        if delims.pop() != Some(b']') {
+                            return false;
+                        }
+                    }
+                    TokenKind::RBrace => {
+                        if delims.pop() != Some(b'}') {
+                            return false;
+                        }
+                    }
+                    TokenKind::TemplateStart(_) => delims.push(b'}'),
+                    TokenKind::TemplateMid(_) => {}
+                    TokenKind::TemplateEnd(_) => {
+                        if delims.pop() != Some(b'}') {
+                            return false;
+                        }
+                    }
+                    TokenKind::Eof => return !delims.is_empty(),
+                    _ => {}
+                },
+                Err(err) => return err.message == "unterminated multiline string literal",
+            }
+        }
+    }
+
+    #[test]
+    fn incremental_scanner_matches_full_relex_across_random_inputs() {
+        let fragments = [
+            "(",
+            ")",
+            "[",
+            "]",
+            "{",
+            "}",
+            "\"\"\"",
+            "  \"\"\"",
+            "ab\"\"\"",
+            "a\\\"\"\"",
+            "\\",
+            "\\\\",
+            "${(+ 1",
+            "${(+ 1 \\",
+            "${(+ 1 \\u{41",
+            "${1}\\",
+            "${\"a\"",
+            "\"a",
+            "\"}\"",
+            "\"${\"",
+            "\"\\\"}\"",
+            "; } \" \"\"\"",
+            "\\(",
+            "\\;",
+            "\\}",
+            "\\u{41}",
+            "1)",
+            "2)}",
+            "}",
+            "(+ 40 2)",
+            "abc",
+        ];
+
+        // 決定的な xorshift64 で 2000 件の複数行入力を生成し、各行追加ごとに参照実装と突き合わせる
+        let mut state: u64 = 0x5eed_cafe_1234_5678;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for case in 0..2000 {
+            let line_count = 1 + (next_u64() as usize % 8);
+            let mut buf = String::new();
+            let mut scanner = IncompleteScanner::new();
+            for step in 0..line_count {
+                let frag = fragments[next_u64() as usize % fragments.len()];
+                buf.push_str(frag);
+                buf.push('\n');
+                let actual = scanner.feed(&buf);
+                let expected = reference_is_incomplete(&buf);
+                assert_eq!(
+                    actual, expected,
+                    "mismatch at case {case}, step {step}, input={buf:?}"
+                );
+                if !actual {
+                    buf.clear();
+                    scanner.reset();
+                }
+            }
+        }
+    }
 }
 
 #[cfg(feature = "std-value")]
