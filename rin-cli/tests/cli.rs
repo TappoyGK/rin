@@ -612,6 +612,18 @@ big
         String::from_utf8_lossy(&out.stderr)
     );
 
+    // Trailing backslash at end of line inside multiline string waits for closing `"""`,
+    // reports `[src.escape]`, and evaluates subsequent lines
+    let trailing_bs = "\"\"\"\n\\\n\"\"\"\n(+ 40 2)\n:quit\n";
+    let out = f.run_with_stdin(&["repl"], trailing_bs.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("src.escape"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
     // Many escaped `\"""` lines inside a multiline string stay linear time
     let mut escaped_ml = String::from("(fn () \"\"\"\n");
     for _ in 0..5000 {

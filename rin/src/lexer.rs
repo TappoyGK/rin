@@ -139,17 +139,11 @@ impl MultilineWait {
                         return WaitStep::DefiniteError;
                     }
                     if c == b'\\' {
-                        // 末尾が `\` で終わっている場合は確定エラーか次文字待ちだが、
-                        // REPL は行末に `\n` を付けるため `p + 1 < b.len()`。
-                        if p + 1 >= b.len() {
-                            self.scanned_up_to = p;
-                            return WaitStep::DefiniteError;
+                        if p + 1 >= b.len() || b[p + 1] == b'\n' || b[p + 1] == b'\r' {
+                            p += 1;
+                        } else {
+                            p += 2;
                         }
-                        if b[p + 1] == b'\n' || b[p + 1] == b'\r' {
-                            self.scanned_up_to = p;
-                            return WaitStep::DefiniteError;
-                        }
-                        p += 2;
                         if let Some(WaitFrame::MultiStr { at_line_start }) = self.frames.last_mut()
                         {
                             *at_line_start = false;
