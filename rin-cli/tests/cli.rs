@@ -39,7 +39,7 @@ fn discovery_filter_module_loading_and_json() {
     let f = Fixture::new();
     f.write(
         "nested/a_test.rin",
-        "(import a) (deftest \"日本語 good\" (check_eq a.n 4)) (deftest \"bad\" (check false))",
+        "(import rin:test) (import a) (deftest \"日本語 good\" (test.assert_eq a.n 4)) (deftest \"bad\" (test.assert false))",
     );
     f.write("ignored.rin", "invalid (");
     f.write("target/skip_test.rin", "invalid (");
@@ -64,29 +64,37 @@ fn discovery_filter_module_loading_and_json() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert_eq!(text.matches("\"status\":").count(), 1);
     assert!(text.contains("\"name\":\"日本語 good\""));
+    assert!(text.contains("\"omitted_failures\":0"));
     let out = f.run(&["test", "--module-path", "modules", "--format", "json"]);
     assert_eq!(out.status.code(), Some(1));
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("\"status\":\"FAIL\""));
+    assert!(text.contains("\"assertion\":\"assert\""));
     assert!(text.contains("\"actual\":\"false\""));
+    assert!(text.contains("\"actual_truncated\":false"));
+    assert!(text.contains("\"expected_truncated\":false"));
 }
 
 #[test]
 fn limits_diagnostics_and_exit_codes() {
     let f = Fixture::new();
-    f.write("a_test.rin", "(deftest \"fail\" (check false) (/ 1 0))");
+    f.write(
+        "a_test.rin",
+        "(import rin:test) (deftest \"fail\" (test.assert false) (/ 1 0))",
+    );
     let out = f.run(&["test"]);
     assert_eq!(out.status.code(), Some(1));
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("check failed"));
+    assert!(text.contains("assert failed"));
+    assert!(text.contains("[test.assert]"));
     assert!(text.contains('^'));
     assert!(text.contains("1 errors"));
     let out = f.run(&[
-        "test", "--steps", "0", "--depth", "3", "--memory", "4096", "--format", "json",
+        "test", "--steps", "0", "--depth", "3", "--memory", "64K", "--format", "json",
     ]);
     assert_eq!(out.status.code(), Some(1));
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("\"kind\":\"TooManySteps\""));
+    assert!(text.contains("\"kind\":\"TooManySteps\""), "got: {text}");
     let out = f.run(&["test", "missing.rin", "--format", "json"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(
@@ -98,22 +106,87 @@ fn limits_diagnostics_and_exit_codes() {
 }
 
 #[test]
+fn failure_backtrace_truncation_and_omitted_failures_in_text_and_json() {
+    let f = Fixture::new();
+    f.write(
+        "modules/h.rin",
+        "(import rin:test)\n(defn check_val ((x i64)) -> void (test.assert_eq x 0))\n",
+    );
+    let mut body = String::from(
+        "(import rin:test)\n(import h)\n(deftest \"helper_bt\"\n  (h.check_val 42))\n(deftest \"cap_and_trunc\"\n",
+    );
+    body.push_str("  (let (x [1 2]");
+    for _ in 0..16 {
+        body.push_str(" x [x x]");
+    }
+    body.push_str(") (test.assert_eq x []))\n");
+    for i in 0..64 {
+        body.push_str(&format!("  (test.assert_eq {i} 999)\n"));
+    }
+    body.push_str(")\n");
+    f.write("diag_test.rin", &body);
+
+    let out = f.run(&["test", "--module-path", "modules"]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("h 2:35:"), "text:\n{text}");
+    assert!(text.contains("in h.check_val"), "text:\n{text}");
+    assert!(text.contains("(truncated)"), "text:\n{text}");
+    assert!(
+        text.contains("... and 1 more failure(s) omitted"),
+        "text:\n{text}"
+    );
+
+    let out = f.run(&["test", "--module-path", "modules", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let json = String::from_utf8(out.stdout).unwrap();
+    assert!(json.contains("\"module\":\"h\""), "json:\n{json}");
+    assert!(
+        json.contains("\"assertion\":\"assert_eq\""),
+        "json:\n{json}"
+    );
+    assert!(json.contains("\"actual_truncated\":true"), "json:\n{json}");
+    assert!(
+        json.contains("\"expected_truncated\":false"),
+        "json:\n{json}"
+    );
+    assert!(json.contains("\"omitted_failures\":1"), "json:\n{json}");
+    assert!(json.contains("\"name\":\"check_val\""), "json:\n{json}");
+}
+
+#[test]
 fn explicit_files_and_syntax_errors() {
     let f = Fixture::new();
-    f.write("explicit.rin", "(deftest \"a\" (check true))");
+    f.write(
+        "explicit.rin",
+        "(import rin:test) (deftest \"a\" (test.assert true))",
+    );
     assert!(f.run(&["test", "explicit.rin"]).status.success());
-    f.write("bad_test.rin", "(deftest \"bad\" (check))");
+    f.write(
+        "bad_test.rin",
+        "(import rin:test) (deftest \"bad\" (test.assert))",
+    );
     let out = f.run(&["test", "--format", "json"]);
     assert_eq!(out.status.code(), Some(1));
     let text = String::from_utf8(out.stdout).unwrap();
-    assert!(text.contains("\"rule\":\"test.check\""));
+    assert!(text.contains("\"rule\":\"test.assert\""));
+    // テストファイルに deftest が 0 件の場合は準備エラー [test.deftest]
+    let f2 = Fixture::new();
+    f2.write("empty_test.rin", "(def x 1)");
+    let out = f2.run(&["test", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("\"rule\":\"test.deftest\""));
 }
 
 #[test]
 fn formatter_check_write_and_invalid_file_protection() {
     let f = Fixture::new();
     f.write("a.rin", "( + 1  2 )");
-    f.write("nested/b_test.rin", "(deftest \"x\"(check true))");
+    f.write(
+        "nested/b_test.rin",
+        "(import rin:test) (deftest \"x\"(test.assert true))",
+    );
     f.write("target/ignored.rin", "(");
     let out = f.run(&["fmt", "--check"]);
     assert_eq!(out.status.code(), Some(1));

@@ -417,7 +417,7 @@ pub fn rin::test::run_filtered(
 
 `sources` はファイル名とソース、`modules` はモジュール名とソースの組を渡す。`filter` はテスト名の部分一致で、`None` は全件を実行する。テスト実行時の数学関数の FMA 設定は常に `MathFma::Strict` とする。
 
-`TestReport.tests` は各テストの `source`、`name`、`at`、`status`、`failures`、`error` を保持する。`status` は `TestStatus::{Passed, Failed, Error}`。`CheckFailure` は `at`、`actual`、`expected` と、`check_eq` なら真となる `equality` を持つ。値は所有された `Value` で、実行環境を破棄した後も参照できる。
+`TestReport.tests` は各テストの `source`、`name`、`at`、`status`、`failures`、`omitted_failures`、`error` を保持する。`status` は `TestStatus::{Passed, Failed, Error}`。`CheckFailure` は `assertion`（`AssertionKind::{Assert, AssertEq}`）、`at`、`module`、`backtrace`、`omitted_frames`、および Rin の表示形式へ有界整形した文字列 `actual`・`expected` と切り詰めフラグ `actual_truncated`・`expected_truncated` を持つ（詳細記録は 1 テスト最大 64 件、各値最大 4,096 UTF-8 バイト・4,096 ノード。上限超過分は `omitted_failures` に計上する）。
 
 構文やモジュール依存のエラーは `TestReport.errors` の `SourceError { source, error }` に入る。`is_success()` は全テストが成功し、準備段階のエラーもない場合に真を返す。テストが0件でエラーがない場合も真となる。実行順と上限の適用範囲は[テストツール仕様](testing.md)を参照。
 

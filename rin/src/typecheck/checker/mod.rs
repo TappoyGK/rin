@@ -37,7 +37,7 @@ pub(crate) struct CheckOptions<'a> {
     pub(crate) strict_defn_annotations: bool,
     /// モジュール読み込み時はモジュール名、ルート評価時は `None`。
     pub(crate) module_name: Option<&'a str>,
-    /// テストランナー（`deftest` / `check` / `check_eq`）を有効にするか。
+    /// テストランナー（`deftest`）を有効にするか。
     pub(crate) test_mode: bool,
     /// 成功時に新規定義を `TypeEnv`（`PermArena`）へ確定するか。
     pub(crate) commit: bool,

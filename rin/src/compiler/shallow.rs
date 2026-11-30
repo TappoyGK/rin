@@ -466,15 +466,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             ExprKind::Call { callee, args } => {
                 let args = args.as_slice();
-                if let ExprKind::Ident(name) = &callee.kind
-                    && matches!(name.as_str(), "check" | "check_eq")
-                {
-                    for arg in args {
-                        self.compile_expr_shallow(arg, false, depth + 1)?;
-                    }
-                    self.emit(Op::Check(name.as_str() == "check_eq"), span)?;
-                    return Ok(());
-                }
                 if let ExprKind::Ident(op) = &callee.kind
                     && (op.as_str() == "and" || op.as_str() == "or")
                 {

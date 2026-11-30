@@ -1,17 +1,92 @@
 //! ゲームを起動せずに、独立した環境で Rin のテストを実行する。
 
-use crate::ast::{Expr, ExprKind, Pattern, children};
+use crate::ast::{Expr, ExprKind, children};
 use crate::parser::{OwnedAst, parse_owned, parse_tests};
-use crate::{Builder, Error, HeapAllocator, Limits, Span, Value};
+use crate::pool::{Obj, Pool, RVal};
+use crate::{Builder, Error, HeapAllocator, Limits, Span, StackFrame};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
-/// 失敗した検査の位置と評価済みの値。
+/// 1 テストあたり保持するアサーション失敗記録の最大件数。
+pub const MAX_FAILURES_PER_TEST: usize = 64;
+/// 失敗記録 1 件あたり `actual` / `expected` それぞれの表示 UTF-8 バイト上限。
+pub const MAX_VALUE_DISPLAY_BYTES: usize = 4_096;
+/// 失敗記録 1 件あたり `actual` / `expected` それぞれの展開ノード上限。
+pub const MAX_VALUE_DISPLAY_NODES: usize = 4_096;
+
+/// アサーションの種別（ソースの別名ではなく組み込み関数の同一性で決まる）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AssertionKind {
+    Assert,
+    AssertEq,
+}
+
+impl AssertionKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Assert => "assert",
+            Self::AssertEq => "assert_eq",
+        }
+    }
+}
+
+/// 失敗したアサーションの診断記録（所有 `Value` を保持せず上限付き表示文字列を保持する）。
 #[derive(Debug)]
 pub struct CheckFailure {
+    pub assertion: AssertionKind,
     pub at: Span,
-    pub actual: Value,
-    pub expected: Value,
-    pub equality: bool,
+    pub module: Option<String>,
+    pub backtrace: Vec<StackFrame>,
+    pub omitted_frames: usize,
+    pub actual: String,
+    pub expected: String,
+    pub actual_truncated: bool,
+    pub expected_truncated: bool,
+}
+
+impl CheckFailure {
+    /// この失敗記録をソース付き表示（`Error::render_with`）用の `Error` へ変換する。
+    pub fn to_error(&self) -> Error {
+        let message = match self.assertion {
+            AssertionKind::Assert => "assert failed",
+            AssertionKind::AssertEq => "assert_eq failed",
+        };
+        Error::with_trace(
+            "test.assert",
+            crate::ErrorKind::Runtime,
+            self.at,
+            message,
+            self.module.clone(),
+            self.backtrace.clone(),
+            self.omitted_frames,
+        )
+    }
+}
+
+/// テスト実行中の失敗記録ログ（モジュール読み込み開始前から 1 テスト全体で共有する）。
+#[derive(Debug, Default)]
+pub(crate) struct TestFailureLog {
+    pub(crate) failures: Vec<CheckFailure>,
+    pub(crate) omitted_failures: usize,
+}
+
+impl TestFailureLog {
+    #[inline]
+    pub(crate) fn is_full(&self) -> bool {
+        self.failures.len() >= MAX_FAILURES_PER_TEST
+    }
+
+    pub(crate) fn record_omitted(&mut self) {
+        self.omitted_failures = self.omitted_failures.saturating_add(1);
+    }
+
+    pub(crate) fn push(&mut self, failure: CheckFailure) {
+        if self.failures.len() < MAX_FAILURES_PER_TEST {
+            self.failures.push(failure);
+        } else {
+            self.record_omitted();
+        }
+    }
 }
 
 /// テストの最終結果。実行エラーは検査失敗より優先する。
@@ -22,7 +97,7 @@ pub enum TestStatus {
     Error,
 }
 
-/// 1つのテストの結果。エラーの前に起きた検査失敗も保持する。
+/// 1つのテストの結果。エラーの前に起きた検査失敗と省略件数も保持する。
 #[derive(Debug)]
 pub struct TestResult {
     pub source: String,
@@ -30,6 +105,7 @@ pub struct TestResult {
     pub at: Span,
     pub status: TestStatus,
     pub failures: Vec<CheckFailure>,
+    pub omitted_failures: usize,
     pub error: Option<Error>,
 }
 
@@ -51,6 +127,302 @@ impl TestReport {
     pub fn is_success(&self) -> bool {
         self.errors.is_empty() && self.tests.iter().all(|t| t.status == TestStatus::Passed)
     }
+}
+
+/// `RVal` を完全な所有 `Value` へ変換せず、最大 4,096 UTF-8 バイト・最大 4,096 ノードで直接書式化する。
+/// 省略が起きた場合は末尾に `...` を含めて 4,096 バイト以内の UTF-8 境界に収め、`truncated = true` を返す。
+pub(crate) fn format_rval_bounded(val: RVal, pool: &Pool<'_>) -> (String, bool) {
+    struct BoundedBuf {
+        out: String,
+        truncated: bool,
+    }
+    impl BoundedBuf {
+        fn new() -> Self {
+            Self {
+                out: String::new(),
+                truncated: false,
+            }
+        }
+        fn push_str(&mut self, s: &str) -> bool {
+            if self.truncated {
+                return false;
+            }
+            if self.out.len() + s.len() <= MAX_VALUE_DISPLAY_BYTES {
+                self.out.push_str(s);
+                true
+            } else {
+                self.mark_truncated_with_prefix(s);
+                false
+            }
+        }
+        fn push_char(&mut self, c: char) -> bool {
+            let mut tmp = [0u8; 4];
+            self.push_str(c.encode_utf8(&mut tmp))
+        }
+        fn mark_truncated(&mut self) {
+            if self.truncated {
+                return;
+            }
+            self.truncated = true;
+            self.finalize_ellipsis();
+        }
+        fn mark_truncated_with_prefix(&mut self, extra: &str) {
+            if self.truncated {
+                return;
+            }
+            self.truncated = true;
+            let limit = MAX_VALUE_DISPLAY_BYTES.saturating_sub(3);
+            if self.out.len() < limit {
+                let avail = limit - self.out.len();
+                let mut take = 0;
+                for ch in extra.chars() {
+                    let len = ch.len_utf8();
+                    if take + len > avail {
+                        break;
+                    }
+                    take += len;
+                }
+                self.out.push_str(&extra[..take]);
+            }
+            self.finalize_ellipsis();
+        }
+        fn finalize_ellipsis(&mut self) {
+            let limit = MAX_VALUE_DISPLAY_BYTES.saturating_sub(3);
+            if self.out.len() > limit {
+                let mut cut = limit;
+                while cut > 0 && !self.out.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                self.out.truncate(cut);
+            }
+            self.out.push_str("...");
+        }
+    }
+
+    enum Task {
+        Val(RVal),
+        Literal(&'static str),
+        FieldKey(crate::pool::StructDescRef, usize),
+        ListTail(RVal),
+    }
+
+    let mut buf = BoundedBuf::new();
+    let mut nodes: usize = 0;
+    let mut stack = vec![Task::Val(val)];
+
+    while let Some(task) = stack.pop() {
+        if buf.truncated {
+            break;
+        }
+        match task {
+            Task::Literal(s) => {
+                buf.push_str(s);
+            }
+            Task::FieldKey(desc, idx) => {
+                buf.push_str(pool.struct_desc_field_name(desc, idx));
+                buf.push_str(": ");
+            }
+            Task::ListTail(tail_val) => {
+                if let RVal::Obj(oid) = tail_val
+                    && let Obj::Cons { head, tail, .. } = *pool.get(oid)
+                {
+                    if !buf.push_str(" ") {
+                        break;
+                    }
+                    if matches!(tail, RVal::Obj(_)) {
+                        stack.push(Task::ListTail(tail));
+                    }
+                    stack.push(Task::Val(head));
+                }
+            }
+            Task::Val(v) => {
+                nodes += 1;
+                if nodes > MAX_VALUE_DISPLAY_NODES {
+                    buf.mark_truncated();
+                    break;
+                }
+                match v {
+                    RVal::Void => {
+                        buf.push_str("void");
+                    }
+                    RVal::Int(n) => {
+                        let mut tmp = String::new();
+                        let _ = write!(tmp, "{n}");
+                        buf.push_str(&tmp);
+                    }
+                    RVal::Float(x) => {
+                        struct FloatDisp(f64);
+                        impl std::fmt::Display for FloatDisp {
+                            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                                crate::lexer::write_rin_float(f, self.0)
+                            }
+                        }
+                        let mut tmp = String::new();
+                        let _ = write!(tmp, "{}", FloatDisp(x));
+                        buf.push_str(&tmp);
+                    }
+                    RVal::Bool(b) => {
+                        buf.push_str(if b { "true" } else { "false" });
+                    }
+                    RVal::Char(c) => {
+                        buf.push_char('\'');
+                        write_escaped_char_bounded(&mut buf, c, '\'');
+                        buf.push_char('\'');
+                    }
+                    RVal::None => {
+                        buf.push_str("none");
+                    }
+                    RVal::EmptyList => {
+                        buf.push_str("[]");
+                    }
+                    RVal::Builtin(b) => {
+                        buf.push_str("<builtin ");
+                        buf.push_str(b.name());
+                        buf.push_char('>');
+                    }
+                    RVal::Obj(id) => match *pool.get(id) {
+                        Obj::Str(s) => {
+                            buf.push_char('"');
+                            for c in s.as_str().chars() {
+                                if !write_escaped_char_bounded(&mut buf, c, '"') {
+                                    break;
+                                }
+                            }
+                            buf.push_char('"');
+                        }
+                        Obj::Ident(s) => {
+                            buf.push_char('\'');
+                            buf.push_str(s.as_str());
+                        }
+                        Obj::Cons { head, tail, .. } => {
+                            buf.push_char('[');
+                            stack.push(Task::Literal("]"));
+                            if matches!(tail, RVal::Obj(_)) {
+                                stack.push(Task::ListTail(tail));
+                            }
+                            stack.push(Task::Val(head));
+                        }
+                        Obj::Array(slice) => {
+                            buf.push_str("(list->array [");
+                            stack.push(Task::Literal("])"));
+                            let items = slice.as_slice();
+                            for (i, &item) in items.iter().enumerate().rev() {
+                                stack.push(Task::Val(item));
+                                if i > 0 {
+                                    stack.push(Task::Literal(" "));
+                                }
+                            }
+                        }
+                        Obj::Tuple(slice) => {
+                            buf.push_str("(tuple");
+                            stack.push(Task::Literal(")"));
+                            let items = slice.as_slice();
+                            for &item in items.iter().rev() {
+                                stack.push(Task::Val(item));
+                                stack.push(Task::Literal(" "));
+                            }
+                        }
+                        Obj::Struct { desc, values } => {
+                            buf.push_str(pool.struct_desc_name(desc));
+                            let vs = values.as_slice();
+                            if vs.is_empty() {
+                                buf.push_str(" {}");
+                            } else {
+                                buf.push_str(" { ");
+                                stack.push(Task::Literal(" }"));
+                                for (i, &val) in vs.iter().enumerate().rev() {
+                                    stack.push(Task::Val(val));
+                                    stack.push(Task::FieldKey(desc, i));
+                                    if i > 0 {
+                                        stack.push(Task::Literal(" "));
+                                    }
+                                }
+                            }
+                        }
+                        Obj::StructDesc { .. } => {
+                            buf.push_str("<struct_desc>");
+                        }
+                        Obj::Variant {
+                            type_name,
+                            variant,
+                            data,
+                        } => {
+                            buf.push_str(type_name.as_str());
+                            buf.push_char('.');
+                            buf.push_str(variant.as_str());
+                            if let Some(d) = data {
+                                buf.push_char('(');
+                                stack.push(Task::Literal(")"));
+                                stack.push(Task::Val(d));
+                            }
+                        }
+                        Obj::Some(inner) => {
+                            buf.push_str("some(");
+                            stack.push(Task::Literal(")"));
+                            stack.push(Task::Val(inner));
+                        }
+                        Obj::Ok(inner) => {
+                            buf.push_str("ok(");
+                            stack.push(Task::Literal(")"));
+                            stack.push(Task::Val(inner));
+                        }
+                        Obj::Err(inner) => {
+                            buf.push_str("err(");
+                            stack.push(Task::Literal(")"));
+                            stack.push(Task::Val(inner));
+                        }
+                        Obj::Closure { proto, .. } => {
+                            if let Some(n) = proto.as_ref().name {
+                                buf.push_str("<fn ");
+                                buf.push_str(n.as_str());
+                                buf.push_char('>');
+                            } else {
+                                buf.push_str("<fn>");
+                            }
+                        }
+                        Obj::Module { name, .. } => {
+                            buf.push_str("<module ");
+                            buf.push_str(name.as_str());
+                            buf.push_char('>');
+                        }
+                    },
+                }
+            }
+        }
+    }
+
+    fn write_escaped_char_bounded(buf: &mut impl PushBounded, c: char, quote: char) -> bool {
+        match c {
+            '\\' => buf.push_s("\\\\"),
+            '\n' => buf.push_s("\\n"),
+            '\r' => buf.push_s("\\r"),
+            '\t' => buf.push_s("\\t"),
+            '\0' => buf.push_s("\\0"),
+            '$' if quote == '"' => buf.push_s("\\$"),
+            c if c == quote => {
+                if !buf.push_c('\\') {
+                    return false;
+                }
+                buf.push_c(quote)
+            }
+            c => buf.push_c(c),
+        }
+    }
+
+    trait PushBounded {
+        fn push_s(&mut self, s: &str) -> bool;
+        fn push_c(&mut self, c: char) -> bool;
+    }
+    impl PushBounded for BoundedBuf {
+        fn push_s(&mut self, s: &str) -> bool {
+            self.push_str(s)
+        }
+        fn push_c(&mut self, c: char) -> bool {
+            self.push_char(c)
+        }
+    }
+
+    (buf.out, buf.truncated)
 }
 
 /// `(名前, ソース)` の列からテストを実行する。モジュールは import の依存順に読み込む。
@@ -87,7 +459,7 @@ pub fn run_filtered(
                 continue;
             }
             let mut alloc = HeapAllocator;
-            let mut machine = Builder::new(
+            let mut machine = Builder::new_for_test(
                 crate::Config {
                     limits,
                     ..crate::Config::default()
@@ -95,16 +467,13 @@ pub fn run_filtered(
                 &mut alloc,
             );
             let mut error = machine.load_modules(modules).err();
-            let failures = if error.is_none() {
-                let (failures, result) = machine.run_test(&program.setup, &test.body);
-                error = result.err();
-                failures
-            } else {
-                Vec::new()
-            };
+            if error.is_none() {
+                error = machine.run_test(&program.setup, &test.body).err();
+            }
+            let (failures, omitted_failures) = machine.take_test_failures();
             let status = if error.is_some() {
                 TestStatus::Error
-            } else if failures.is_empty() {
+            } else if failures.is_empty() && omitted_failures == 0 {
                 TestStatus::Passed
             } else {
                 TestStatus::Failed
@@ -115,6 +484,7 @@ pub fn run_filtered(
                 at: test.at,
                 status,
                 failures,
+                omitted_failures,
                 error,
             });
         }
@@ -138,14 +508,20 @@ fn split_tests(ast: OwnedAst) -> Result<Program, Error> {
     let mut tests = Vec::new();
     let mut names = BTreeSet::new();
     let exprs = ast.exprs();
-    let globals = exprs
-        .iter()
-        .filter(|e| {
-            !matches!(&e.kind,
-                ExprKind::Call { callee, .. } if matches!(&callee.kind, ExprKind::Ident(n) if n.as_str() == "deftest"))
-        })
-        .fold(0, |mask, e| mask | declarations(e));
+    let mut seen_non_import = false;
     for &expr in exprs {
+        if let ExprKind::Import(_) = &expr.kind {
+            if seen_non_import {
+                return Err(Error::parse(
+                    "expr.module",
+                    expr.span,
+                    "import declarations must appear at the top of the file",
+                ));
+            }
+            setup.push(expr);
+            continue;
+        }
+        seen_non_import = true;
         if let ExprKind::Call { callee, args } = &expr.kind
             && matches!(&callee.kind, ExprKind::Ident(name) if name.as_str() == "deftest")
         {
@@ -169,11 +545,8 @@ fn split_tests(ast: OwnedAst) -> Result<Program, Error> {
                     "duplicate test name",
                 ));
             }
-            let bound = args[1..]
-                .iter()
-                .fold(globals, |mask, e| mask | declarations(e));
             for body in &args[1..] {
-                validate(body, true, bound)?;
+                validate(body, true)?;
             }
             tests.push(Test {
                 name: name_str,
@@ -181,9 +554,16 @@ fn split_tests(ast: OwnedAst) -> Result<Program, Error> {
                 body: args[1..].to_vec(),
             });
         } else {
-            validate(&expr, false, globals)?;
+            validate(&expr, false)?;
             setup.push(expr);
         }
+    }
+    if tests.is_empty() {
+        return Err(Error::parse(
+            "test.deftest",
+            Span::default(),
+            "test file must contain at least one deftest",
+        ));
     }
     Ok(Program {
         _ast: ast,
@@ -192,125 +572,46 @@ fn split_tests(ast: OwnedAst) -> Result<Program, Error> {
     })
 }
 
-// 特殊形式と同名の値を、字面だけで拒否しないための束縛集合。
-fn test_name(name: &str) -> u8 {
-    match name {
-        "deftest" => 1,
-        "check" => 2,
-        "check_eq" => 4,
-        _ => 0,
-    }
-}
-
-fn declarations(root: &Expr) -> u8 {
-    let mut mask = 0;
+fn validate(root: &Expr, in_test: bool) -> Result<(), Error> {
     let mut work = vec![root];
     while let Some(expr) = work.pop() {
-        match &expr.kind {
-            ExprKind::Def(d) => mask |= test_name(d.name.as_str()),
-            ExprKind::Defn(d) => mask |= test_name(d.name.as_str()),
-            _ => {}
+        if in_test {
+            match &expr.kind {
+                ExprKind::Import(_) => {
+                    return Err(Error::parse(
+                        "test.deftest",
+                        expr.span,
+                        "import is not allowed inside deftest",
+                    ));
+                }
+                ExprKind::Export { .. } => {
+                    return Err(Error::parse(
+                        "test.deftest",
+                        expr.span,
+                        "export is not allowed inside deftest",
+                    ));
+                }
+                _ => {}
+            }
         }
-        children(expr, &mut work);
-    }
-    mask
-}
-
-fn validate(root: &Expr, in_test: bool, bound: u8) -> Result<(), Error> {
-    let mut work = vec![(root, bound)];
-    while let Some((expr, bound)) = work.pop() {
-        if let ExprKind::Call { callee, args } = &expr.kind
+        if let ExprKind::Call { callee, .. } = &expr.kind
             && let ExprKind::Ident(name) = &callee.kind
-        {
-            let name = name.as_str();
-            let args = args.as_slice();
-            if name == "deftest" {
-                return Err(Error::parse(
-                    "test.deftest",
-                    expr.span,
-                    "deftest is only allowed at the top level",
-                ));
-            }
-            if matches!(name, "check" | "check_eq") {
-                if !in_test {
-                    return Err(Error::parse(
-                        "test.check",
-                        expr.span,
-                        "checks are only allowed inside deftest",
-                    ));
-                }
-                if args.len() != if name == "check" { 1 } else { 2 } {
-                    return Err(Error::parse(
-                        "test.check",
-                        expr.span,
-                        format!(
-                            "{name} requires {} argument(s), got {}",
-                            if name == "check" { 1 } else { 2 },
-                            args.len()
-                        ),
-                    ));
-                }
-                work.extend(args.iter().map(|e| (e, bound)));
-                continue;
-            }
-        }
-        if matches!(&expr.kind, ExprKind::Ident(name) if test_name(name.as_str()) != 0 && bound & test_name(name.as_str()) == 0)
+            && name.as_str() == "deftest"
         {
             return Err(Error::parse(
-                "test.check",
+                "test.deftest",
                 expr.span,
-                "test forms cannot be used as values",
+                "deftest is only allowed at the top level",
             ));
         }
-        match &expr.kind {
-            ExprKind::Let(l) => {
-                let mut scope = bound;
-                for (name, value) in l.bindings.as_slice() {
-                    work.push((value, scope));
-                    scope |= test_name(name.as_str());
-                }
-                work.extend(l.body.as_slice().iter().map(|e| (e, scope)));
-            }
-            ExprKind::Fn(f) => {
-                let scope = f
-                    .params
-                    .as_slice()
-                    .iter()
-                    .fold(bound, |mask, param| mask | test_name(param.name.as_str()));
-                work.extend(f.body.as_slice().iter().map(|e| (e, scope)));
-            }
-            ExprKind::Defn(d) => {
-                let scope = d
-                    .params
-                    .as_slice()
-                    .iter()
-                    .fold(bound, |mask, param| mask | test_name(param.name.as_str()));
-                work.extend(d.body.as_slice().iter().map(|e| (e, scope)));
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                work.push((scrutinee.as_ref(), bound));
-                for arm in arms.as_slice() {
-                    let name = match &arm.pattern {
-                        Pattern::Var(name) => Some(name.as_str()),
-                        Pattern::Some(name)
-                        | Pattern::Ok(name)
-                        | Pattern::Err(name)
-                        | Pattern::DatumType { binding: name, .. }
-                        | Pattern::Variant { binding: name, .. } => {
-                            name.as_ref().map(|s| s.as_str())
-                        }
-                        _ => None,
-                    };
-                    let scope = bound | name.map_or(0, test_name);
-                    work.extend(arm.body.as_slice().iter().map(|e| (e, scope)));
-                }
-            }
-            _ => {
-                let mut nested = Vec::new();
-                children(expr, &mut nested);
-                work.extend(nested.into_iter().map(|e| (e, bound)));
-            }
+        if matches!(&expr.kind, ExprKind::Ident(name) if name.as_str() == "deftest") {
+            return Err(Error::parse(
+                "test.deftest",
+                expr.span,
+                "deftest cannot be used as a value",
+            ));
         }
+        children(expr, &mut work);
     }
     Ok(())
 }
@@ -381,7 +682,9 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
     for &i in &sorted_indices {
         for (dep, at) in &dependencies[i] {
             if crate::lexer::is_builtin_module_path(dep) {
-                if crate::permissions::is_pure_builtin_module(dep) {
+                if crate::permissions::is_pure_builtin_module(dep)
+                    || crate::permissions::is_test_builtin_module(dep)
+                {
                     continue;
                 }
                 if crate::permissions::builtin_module_permission(dep).is_some() {
@@ -419,6 +722,7 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
             !done.contains(&i)
                 && dependencies[i].iter().all(|(dep, _)| {
                     crate::permissions::is_pure_builtin_module(dep)
+                        || crate::permissions::is_test_builtin_module(dep)
                         || done.contains(&names[dep.as_str()])
                 })
         });
@@ -437,7 +741,11 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
                 }
                 let (dep, span) = dependencies[cur]
                     .iter()
-                    .find(|(dep, _)| !done.contains(&names[dep.as_str()]))
+                    .find(|(dep, _)| {
+                        !crate::permissions::is_pure_builtin_module(dep)
+                            && !crate::permissions::is_test_builtin_module(dep)
+                            && !done.contains(&names[dep.as_str()])
+                    })
                     .unwrap();
                 trail.push((cur, *span));
                 cur = names[dep.as_str()];

@@ -590,24 +590,18 @@ impl<'a, 'p> Compiler<'a, 'p> {
         alias: &str,
         field: &str,
     ) -> Option<crate::permissions::RinMathExport> {
-        let math_exp = crate::permissions::lookup_rin_math_export(field);
-        let core_exp = if math_exp.is_none() {
-            crate::permissions::lookup_rin_core_export(field)
-                .map(crate::permissions::RinMathExport::Fn)
-        } else {
-            None
-        };
-        if math_exp.is_none() && core_exp.is_none() {
-            return None;
-        }
+        let (target_path, export) =
+            if let Some(exp) = crate::permissions::lookup_rin_math_export(field) {
+                ("rin:math", exp)
+            } else if let Some(bid) = crate::permissions::lookup_rin_test_export(field) {
+                ("rin:test", crate::permissions::RinMathExport::Fn(bid))
+            } else {
+                let bid = crate::permissions::lookup_rin_core_export(field)?;
+                ("rin:core", crate::permissions::RinMathExport::Fn(bid))
+            };
         if self.has_lexical_binding(alias) {
             return None;
         }
-        let target_path = if math_exp.is_some() {
-            "rin:math"
-        } else {
-            "rin:core"
-        };
         let mut matched = false;
         for imp_expr in self.top_imports {
             if let ExprKind::Import(imp) = imp_expr.kind {
@@ -636,7 +630,7 @@ impl<'a, 'p> Compiler<'a, 'p> {
         {
             matched = true;
         }
-        if matched { math_exp.or(core_exp) } else { None }
+        if matched { Some(export) } else { None }
     }
 
     #[cold]

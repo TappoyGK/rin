@@ -368,6 +368,21 @@ impl EnvState<'_> {
                     if is_pure_builtin_module(dep) {
                         continue;
                     }
+                    if is_test_builtin_module(dep) {
+                        if !self.test_env {
+                            let e = self.pool.core.err_fmt(
+                                "test.assert",
+                                ErrorKind::Type,
+                                imp.path_span,
+                                format_args!(
+                                    "module `{dep}` is only available in the test environment"
+                                ),
+                            );
+                            self.pool.core.error.resolve_module(Some(mname));
+                            return Err(e);
+                        }
+                        continue;
+                    }
                     if let Some(perm) = builtin_module_permission(dep) {
                         if !self.permissions.is_enabled(perm) {
                             let e = self.pool.core.err_fmt(
@@ -398,9 +413,10 @@ impl EnvState<'_> {
                                 .iter()
                                 .map(|(k, _)| *k)
                                 .filter(|&k| k != mname)
-                                .chain(
-                                    self.modules.loaded_names_with_permissions(self.permissions),
-                                ),
+                                .chain(self.modules.loaded_names_with_permissions(
+                                    self.permissions,
+                                    self.test_env,
+                                )),
                         );
                         self.pool.core.error.resolve_module(Some(mname));
                         return Err(ErrRecorded);
@@ -424,7 +440,10 @@ impl EnvState<'_> {
                             .iter()
                             .map(|(k, _)| *k)
                             .filter(|&k| k != mname)
-                            .chain(self.modules.loaded_names_with_permissions(self.permissions)),
+                            .chain(
+                                self.modules
+                                    .loaded_names_with_permissions(self.permissions, self.test_env),
+                            ),
                     );
                     self.pool.core.error.resolve_module(Some(mname));
                     return Err(ErrRecorded);

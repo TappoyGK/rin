@@ -210,19 +210,30 @@ fn execute(
             for test in &report.tests {
                 println!("{} {} ({})", status(test.status), test.name, test.source);
                 for failure in &test.failures {
-                    let message = if failure.equality {
-                        "check_eq failed"
-                    } else {
-                        "check failed"
-                    };
-                    let diagnostic = Error::runtime("test.check", failure.at, message);
+                    let diagnostic = failure.to_error();
                     println!(
                         "{}",
-                        diagnostic.render(resolve(None, &test.source).unwrap_or(""))
+                        diagnostic.render_with(|name| resolve(name, &test.source))
                     );
+                    let actual_suffix = if failure.actual_truncated {
+                        " (truncated)"
+                    } else {
+                        ""
+                    };
+                    let expected_suffix = if failure.expected_truncated {
+                        " (truncated)"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "  actual:   {}\n  expected: {}",
-                        failure.actual, failure.expected
+                        "  actual:   {}{}\n  expected: {}{}",
+                        failure.actual, actual_suffix, failure.expected, expected_suffix
+                    );
+                }
+                if test.omitted_failures > 0 {
+                    println!(
+                        "  ... and {} more failure(s) omitted",
+                        test.omitted_failures
                     );
                 }
                 if let Some(error) = &test.error {
@@ -270,6 +281,19 @@ fn status(status: TestStatus) -> &'static str {
     }
 }
 
+fn backtrace_json(frames: &[rin::StackFrame]) -> Json {
+    array(frames.iter().map(|frame| {
+        object([
+            ("module", optional(frame.module.as_deref())),
+            ("name", optional(frame.name.as_deref())),
+            ("caller_module", optional(frame.caller_module.as_deref())),
+            ("line", Json::Number(frame.at.line)),
+            ("column", Json::Number(frame.at.col)),
+            ("display", string(frame)),
+        ])
+    }))
+}
+
 fn error_json(error: &Error) -> Json {
     object([
         ("kind", string(format!("{:?}", error.kind))),
@@ -279,19 +303,7 @@ fn error_json(error: &Error) -> Json {
         ("column", Json::Number(error.at.col)),
         ("module", optional(error.module())),
         ("display", string(error)),
-        (
-            "backtrace",
-            array(error.backtrace().iter().map(|frame| {
-                object([
-                    ("module", optional(frame.module.as_deref())),
-                    ("name", optional(frame.name.as_deref())),
-                    ("caller_module", optional(frame.caller_module.as_deref())),
-                    ("line", Json::Number(frame.at.line)),
-                    ("column", Json::Number(frame.at.col)),
-                    ("display", string(frame)),
-                ])
-            })),
-        ),
+        ("backtrace", backtrace_json(error.backtrace())),
     ])
 }
 
@@ -311,17 +323,19 @@ fn report_json(report: &TestReport) -> Json {
                         "failures",
                         array(test.failures.iter().map(|f| {
                             object([
+                                ("assertion", string(f.assertion.as_str())),
                                 ("line", Json::Number(f.at.line)),
                                 ("column", Json::Number(f.at.col)),
-                                (
-                                    "check",
-                                    string(if f.equality { "check_eq" } else { "check" }),
-                                ),
+                                ("module", optional(f.module.as_deref())),
+                                ("backtrace", backtrace_json(&f.backtrace)),
                                 ("actual", string(&f.actual)),
                                 ("expected", string(&f.expected)),
+                                ("actual_truncated", Json::Bool(f.actual_truncated)),
+                                ("expected_truncated", Json::Bool(f.expected_truncated)),
                             ])
                         })),
                     ),
+                    ("omitted_failures", Json::Number(test.omitted_failures)),
                     (
                         "error",
                         test.error.as_ref().map(error_json).unwrap_or(Json::Null),

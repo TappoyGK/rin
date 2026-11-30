@@ -64,6 +64,9 @@ pub(crate) enum BuiltinId {
     Sqrt,
     Floor,
     Ceil,
+    // テスト環境専用組み込みモジュール（`rin:test`）の組み込み関数 ID。
+    TestAssert,
+    TestAssertEq,
 }
 
 /// `core`（`import` 不要の基本語彙）に属する組み込み関数の個数。
@@ -126,6 +129,8 @@ impl BuiltinId {
         Self::Sqrt,
         Self::Floor,
         Self::Ceil,
+        Self::TestAssert,
+        Self::TestAssertEq,
     ];
 
     /// `core` に属する組み込み関数一覧（先頭 `CORE_BUILTIN_COUNT` 個）。
@@ -188,6 +193,8 @@ impl BuiltinId {
             Self::ArrayToList => "array->list",
             Self::IdentToText => "ident->text",
             Self::TextToIdent => "text->ident",
+            Self::TestAssert => "assert",
+            Self::TestAssertEq => "assert_eq",
         }
     }
 }

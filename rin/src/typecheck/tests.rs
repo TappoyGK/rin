@@ -378,10 +378,49 @@ fn template_and_test_mode() {
 
     let mut h = TestHarness::new(2 * 1024 * 1024);
     h.run(|env, perm, work, core| {
+        env.set_test_env(true);
+        let mut exports_vals: crate::mem::RawMap<crate::mem::RawStr, crate::typecheck::ValBinding> =
+            crate::mem::RawMap::new();
+        let mut export_val_names: crate::mem::RawVec<crate::mem::RawStr> =
+            crate::mem::RawVec::new();
+        for &ename in crate::permissions::RIN_TEST_EXPORT_NAMES.iter() {
+            let bid = crate::permissions::lookup_rin_test_export(ename).unwrap();
+            let raw = crate::mem::RawStr::from_static(ename);
+            let h = crate::mem::fnv1a_bytes(ename.as_bytes());
+            exports_vals
+                .insert_perm(
+                    perm,
+                    core,
+                    h,
+                    raw,
+                    crate::typecheck::ValBinding {
+                        ty: crate::typecheck::types::ty_for_builtin(bid),
+                        fn_sig: None,
+                    },
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .unwrap();
+            export_val_names.push_perm(perm, core, raw).unwrap();
+        }
+        let mod_name = crate::mem::RawStr::from_static("rin:test");
+        env.define_module(
+            perm,
+            core,
+            crate::typecheck::ModuleTypeEnv {
+                name: mod_name,
+                exports_vals,
+                exports_types: crate::mem::RawMap::new(),
+                export_val_names,
+                export_type_names: crate::mem::RawVec::new(),
+            },
+            crate::Span::default(),
+        )
+        .unwrap();
         let src = r#"
+(import rin:test)
 (deftest "math"
-  (check (== (+ 1 2) 3))
-  (check_eq (+ 1 2) 3))
+  (test.assert (== (+ 1 2) 3))
+  (test.assert_eq (+ 1 2) 3))
 "#;
         let exprs = parse_program_work(src, work, core, true).unwrap();
         check_program_work(
@@ -397,8 +436,8 @@ fn template_and_test_mode() {
         )
         .unwrap();
 
-        // check_eq に異型を渡すと型エラー
-        let bad = r#"(deftest "bad" (check_eq 1 "one"))"#;
+        // test.assert_eq に異型を渡すと型エラー
+        let bad = r#"(import rin:test) (deftest "bad" (test.assert_eq 1 "one"))"#;
         let bad_exprs = parse_program_work(bad, work, core, true).unwrap();
         assert!(
             check_program_work(

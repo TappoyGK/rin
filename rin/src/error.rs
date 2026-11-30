@@ -206,6 +206,28 @@ impl Error {
         Self::new(rule, ErrorKind::Runtime, at, message)
     }
 
+    pub(crate) fn with_trace(
+        rule: &'static str,
+        kind: ErrorKind,
+        at: Span,
+        message: impl Into<String>,
+        module: Option<String>,
+        backtrace: Vec<StackFrame>,
+        omitted_frames: usize,
+    ) -> Self {
+        assert!(!rule.is_empty(), "error rule must not be empty");
+        Self {
+            rule,
+            kind,
+            at,
+            message: message.into(),
+            module,
+            module_resolved: true,
+            backtrace,
+            omitted_frames,
+        }
+    }
+
     /// 根拠となる仕様の規則名（角括弧を含まない）。
     pub fn rule(&self) -> &'static str {
         self.rule

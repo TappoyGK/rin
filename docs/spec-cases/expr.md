@@ -117,7 +117,7 @@
 **入力：**
 
 ```rin
-(deftest "example" (check true))
+(deftest "example" true)
 ```
 
 **期待結果：**
@@ -126,41 +126,41 @@
 |---|---|---|
 | 既定 | 構文エラー | `—` |
 
-### expr-008 未実行の枝でもcheckを拒否する
+### expr-008 通常の評価ではrin:testのimportを拒否する
 
-主根拠：`[test.check]`
+主根拠：`[test.assert]`
 
-期待規則：`[test.check]`
+期待規則：`[test.assert]`
 
 **入力：**
 
 ```rin
-(if false (check true) 1)
+(import rin:test)
 ```
 
 **期待結果：**
 
 | 上限 | 結果 | 値 |
 |---|---|---|
-| 既定 | 構文エラー | `—` |
+| 既定 | 型エラー | `—` |
 
-### expr-009 通常の評価ではcheck_eqを拒否する
+### expr-009 通常の評価ではcheckとcheck_eqをユーザー関数として定義・呼び出しできる
 
-主根拠：`[test.check]`
-
-期待規則：`[test.check]`
+主根拠：`[test.assert]`
 
 **入力：**
 
 ```rin
-(check_eq 1 1)
+(defn check ((x i64)) -> i64 (+ x 1))
+(defn check_eq ((a i64) (b i64)) -> bool (== a b))
+(if (check_eq (check 1) 2) 1 0)
 ```
 
 **期待結果：**
 
 | 上限 | 結果 | 値 |
 |---|---|---|
-| 既定 | 構文エラー | `—` |
+| 既定 | 値 | `1` |
 
 ### expr-010 構造体リテラルと with の重複フィールド名は最後の値が有効
 

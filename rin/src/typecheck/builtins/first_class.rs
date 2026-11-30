@@ -41,6 +41,24 @@ impl<'a> TypeChecker<'_, 'a> {
                 self.wpool
                     .unify(ret, WTY_BOOL, self.env, self.work, self.core, span, rule)
             }
+            BuiltinId::TestAssert => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'assert' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_BOOL, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_VOID, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TestAssertEq => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'assert_eq' expects 2 arguments"));
+                };
+                self.wpool
+                    .unify(*p0, *p1, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_VOID, self.env, self.work, self.core, span, rule)
+            }
             BuiltinId::And | BuiltinId::Or => {
                 if ps.is_empty() {
                     return Err(self.type_err(rule, span, "logical builtin expects >= 1 arg"));
@@ -217,32 +235,6 @@ impl<'a> TypeChecker<'_, 'a> {
                 for body_expr in &args[1..] {
                     let _ = self.check_expr(body_expr, None)?;
                 }
-                Ok(WTY_VOID)
-            }
-            "check" => {
-                if args.len() != 1 {
-                    return Err(self.type_err("test.check", span, "'check' takes 1 argument"));
-                }
-                let t0 = self.check_expr(&args[0], Some(WTY_BOOL))?;
-                self.wpool.unify(
-                    t0,
-                    WTY_BOOL,
-                    self.env,
-                    self.work,
-                    self.core,
-                    args[0].span,
-                    "test.check",
-                )?;
-                Ok(WTY_VOID)
-            }
-            "check_eq" => {
-                if args.len() != 2 {
-                    return Err(self.type_err("test.check", span, "'check_eq' takes 2 arguments"));
-                }
-                let t0 = self.check_expr(&args[0], None)?;
-                let t1 = self.check_expr(&args[1], Some(t0))?;
-                self.wpool
-                    .unify(t0, t1, self.env, self.work, self.core, span, "test.check")?;
                 Ok(WTY_VOID)
             }
             _ => unreachable!(),

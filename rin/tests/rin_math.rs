@@ -482,9 +482,10 @@ fn rin_test_runner_supports_rin_math_modules() {
         &[(
             "math_test.rin",
             r#"
+            (import rin:test)
             (import m)
             (deftest "uses rin:math"
-              (check_eq (m.hyp 3.0 4.0) 5.0))
+              (test.assert_eq (m.hyp 3.0 4.0) 5.0))
             "#,
         )],
         &[(

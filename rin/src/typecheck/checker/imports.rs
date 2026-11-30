@@ -9,6 +9,14 @@ impl<'a> TypeChecker<'a, '_> {
         span: Span,
     ) -> Result<(), ErrRecorded> {
         let path = imp.path.as_str();
+        if crate::permissions::is_test_builtin_module(path) && !self.env.is_test_env() {
+            return Err(self.core.err_fmt(
+                "test.assert",
+                ErrorKind::Type,
+                imp.path_span,
+                format_args!("module `{path}` is only available in the test environment"),
+            ));
+        }
         if let Some(perm) = crate::permissions::builtin_module_permission(path)
             && !self.env.permissions().is_enabled(perm)
         {

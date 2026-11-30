@@ -97,6 +97,9 @@ impl Runner<'_, '_> {
                 }
                 Ok(RVal::Bool(false))
             }
+            BuiltinId::TestAssert | BuiltinId::TestAssertEq => {
+                self.exec_test_assert_standalone(b, args, span)
+            }
             BuiltinId::Not => {
                 let [v] = args else {
                     return Err(self.err_runtime("op.logic", span, "'not' takes 1 argument"));
