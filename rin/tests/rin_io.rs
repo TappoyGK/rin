@@ -273,7 +273,20 @@ fn args_parsing_all_four_classifications() {
         Some("")
     );
     assert!(b.eval_ref("(io.opt \"missing\")").unwrap().is_none());
-    assert!(b.eval_ref("(io.opt \"\")").unwrap().is_none());
+    assert_eq!(
+        b.eval_ref("(io.opt \"\")")
+            .unwrap()
+            .as_some()
+            .unwrap()
+            .as_text(),
+        Some("not-an-opt")
+    );
+    assert_eq!(
+        b.eval_ref("(== (io.opts \"\") [\"not-an-opt\"])")
+            .unwrap()
+            .as_bool(),
+        Some(true)
+    );
 
     assert_eq!(
         b.eval_ref("(== (io.opts \"out\") [\"first\" \"a=b\"])")
@@ -283,7 +296,7 @@ fn args_parsing_all_four_classifications() {
     );
     assert_eq!(
         b.eval_ref(
-            r#"(== (io.positional) ["--=not-an-opt" "-v" "-" "-5" "" "pos1" "--after-flag" "--out=ignored" "--" "pos2"])"#
+            r#"(== (io.positional) ["-v" "-" "-5" "" "pos1" "--after-flag" "--out=ignored" "--" "pos2"])"#
         )
         .unwrap()
         .as_bool(),
@@ -453,6 +466,13 @@ fn c_ffi_io_stdin_args_output_and_sink() {
         let out_ptr = rin_last_output(r, &mut out_len);
         let out_slice = core::slice::from_raw_parts(out_ptr, out_len);
         assert_eq!(out_slice, b"via-call-in");
+
+        // rin_last_output NULL handling
+        let mut null_len = 123usize;
+        assert!(rin_last_output(ptr::null(), &mut null_len).is_null());
+        assert_eq!(null_len, 0);
+        assert!(rin_last_output(ptr::null(), ptr::null_mut()).is_null());
+        assert!(!rin_last_output(r, ptr::null_mut()).is_null());
 
         // Invalid UTF-8 rejected with Host error
         let bad = [0xffu8, 0xfeu8];

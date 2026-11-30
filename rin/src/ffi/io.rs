@@ -125,23 +125,26 @@ pub unsafe extern "C" fn rin_set_args(
 /// 返されたポインタは次の評価・呼び出し・状態変更操作または `rin_free` まで有効。
 /// 評価結果および `rin_last_error` を消さない。
 /// `Permission::Io` が無効な場合、または出力先シンク設定時は空文字列（`out_len = 0`）を返す。
-/// `machine == NULL` または `out_len == NULL` の場合は `NULL` を返す。
+/// `machine == NULL` の場合は `out_len != NULL` なら `*out_len = 0` を書いて `NULL` を返す。
+/// `machine != NULL` で `out_len == NULL` の場合は長さの書き込みを省略して有効なポインタを返す。
 ///
 /// # Safety
 /// `machine` と `out_len` は有効なポインタ（または NULL）でなければならない。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rin_last_output(machine: *const Rin, out_len: *mut usize) -> *const u8 {
     let Some(m) = (unsafe { machine.as_ref() }) else {
+        if !out_len.is_null() {
+            unsafe { *out_len = 0 };
+        }
         return std::ptr::null();
     };
-    if out_len.is_null() {
-        return std::ptr::null();
-    }
     let s = match m.state_ref() {
         RinState::Building(b) => b.output(),
         RinState::Frozen(fm) => fm.output(),
     };
-    unsafe { *out_len = s.len() };
+    if !out_len.is_null() {
+        unsafe { *out_len = s.len() };
+    }
     s.as_ptr()
 }
 

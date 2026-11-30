@@ -86,24 +86,25 @@ impl Runner<'_, '_> {
         self.io.write_str(self.pool, s, span)
     }
 
-    /// 文字列を `[value.display]` 形式（引用符・エスケープ付き）で 1 文字ずつストリーミング出力する。
+    /// 文字列を `[value.display]` 形式（引用符・エスケープ付き）でストリーミング出力する。
     fn emit_escaped_str(&mut self, s: &str, span: Span) -> Result<(), ErrRecorded> {
         self.emit_io_chunk("\"", span)?;
-        for ch in s.chars() {
-            match ch {
-                '\0' => self.emit_io_chunk("\\0", span)?,
-                '\n' => self.emit_io_chunk("\\n", span)?,
-                '\r' => self.emit_io_chunk("\\r", span)?,
-                '\t' => self.emit_io_chunk("\\t", span)?,
-                '\\' => self.emit_io_chunk("\\\\", span)?,
-                '"' => self.emit_io_chunk("\\\"", span)?,
-                _ => {
-                    let mut tmp = [0u8; 4];
-                    let enc = ch.encode_utf8(&mut tmp);
-                    self.emit_io_chunk(enc, span)?;
-                }
-            }
+        let mut start = 0;
+        for (i, b) in s.bytes().enumerate() {
+            let esc = match b {
+                b'\0' => "\\0",
+                b'\n' => "\\n",
+                b'\r' => "\\r",
+                b'\t' => "\\t",
+                b'\\' => "\\\\",
+                b'"' => "\\\"",
+                _ => continue,
+            };
+            self.emit_io_chunk(&s[start..i], span)?;
+            self.emit_io_chunk(esc, span)?;
+            start = i + 1;
         }
+        self.emit_io_chunk(&s[start..], span)?;
         self.emit_io_chunk("\"", span)
     }
 
@@ -730,7 +731,7 @@ impl Runner<'_, '_> {
             return self.step_limit_result(span);
         }
         let target = name_os.as_str();
-        if target.is_empty() || target.contains('=') {
+        if target.contains('=') {
             return Ok(RVal::None);
         }
         let mut last_match: Option<(ObjId, usize)> = None;
@@ -799,7 +800,7 @@ impl Runner<'_, '_> {
             return self.step_limit_result(span);
         }
         let target: &str = unsafe { std::mem::transmute::<&str, &'static str>(name_os.as_str()) };
-        if target.is_empty() || target.contains('=') {
+        if target.contains('=') {
             return Ok(RVal::EmptyList);
         }
         let mark = self.pool.work.mark(&self.pool.core);
@@ -904,7 +905,7 @@ impl Runner<'_, '_> {
                 let s = os.as_str();
                 if !after_sep && s == "--" {
                     after_sep = true;
-                } else if (after_sep || !s.starts_with("--") || s.starts_with("--="))
+                } else if (after_sep || !s.starts_with("--"))
                     && pos_ids
                         .push_work(&mut self.pool.work, &mut self.pool.core, hid)
                         .is_none()

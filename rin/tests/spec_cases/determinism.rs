@@ -26,7 +26,11 @@ fn snapshot() -> String {
         let cases = parse_spec_cases_file(&fs::read_to_string(docs.join(path)).unwrap(), path);
         assert_eq!(cases.len(), *expected);
         for case in cases {
-            record(&mut out, &case.id, &case.source, evaluate_case(&case));
+            let (result, output) = evaluate_case(&case);
+            record(&mut out, &case.id, &case.source, result);
+            if !output.is_empty() {
+                writeln!(out, "{}: output={output:?}", case.id).unwrap();
+            }
             count += 1;
         }
     }
