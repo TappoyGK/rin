@@ -30,7 +30,7 @@ Rin では [言語仕様](spec.md) の `[eval.cost-resources]` に従い、ス�
 
 | 接頭辞 | 定義する文書と役割 |
 |---|---|
-| `src.`・`type.`・`value.`・`expr.`・`pat.`・`op.`・`fn.`・`eval.`・`env.`・`compile.`・`error.`・`host.` | [言語仕様](spec.md)：字句・構文・型・値・式・パターン・演算・組み込み関数・評価・環境・コンパイル・エラー・ホスト境界 |
+| `src.`・`type.`・`value.`・`expr.`・`pat.`・`op.`・`fn.`・`io.`・`eval.`・`env.`・`compile.`・`error.`・`host.` | [言語仕様](spec.md)：字句・構文・型・値・式・パターン・演算・組み込み関数・標準入出力・評価・環境・コンパイル・エラー・ホスト境界 |
 | `schema.` | [スキーマ仕様](schema.md)：スキーマ検証 |
 | `fmt.` | [フォーマッタ仕様](fmt.md)：整形・AST 保存 |
 | `test.` | [言語仕様](spec.md)（`[test.deftest]`・`[test.assert]`・`[test.result]`）および [テストツール仕様](testing.md)（`[test.modules]`） |

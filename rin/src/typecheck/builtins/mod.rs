@@ -948,6 +948,165 @@ impl<'a> TypeChecker<'_, 'a> {
                 self.wpool
                     .alloc_node(self.work, self.core, WorkTypeNode::Option(WTY_F64), span)
             }
+
+            // ── テスト入出力スコープ (`test.assert`) ────────────────
+            BuiltinId::TestCaptureOutput => {
+                if args.len() != 1 {
+                    return Err(self.type_err(
+                        "test.assert",
+                        span,
+                        "'capture_output' takes 1 argument",
+                    ));
+                }
+                let ret_var = self.wpool.fresh_var(self.work, self.core, span)?;
+                let exp_fn = self.make_fn_type(&[], ret_var, span)?;
+                let tf = self.check_expr(&args[0], Some(exp_fn))?;
+                self.unify_callback(tf, exp_fn, args[0].span, "test.assert")?;
+                Ok(WTY_TEXT)
+            }
+            BuiltinId::TestWithStdin => {
+                if args.len() != 2 {
+                    return Err(self.type_err(
+                        "test.assert",
+                        span,
+                        "'with_stdin' takes 2 arguments",
+                    ));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "test.assert",
+                )?;
+                let ret_ty = match expected {
+                    Some(e) => e,
+                    None => self.wpool.fresh_var(self.work, self.core, span)?,
+                };
+                let exp_fn = self.make_fn_type(&[], ret_ty, span)?;
+                let tf = self.check_expr(&args[1], Some(exp_fn))?;
+                self.unify_callback(tf, exp_fn, args[1].span, "test.assert")?;
+                Ok(ret_ty)
+            }
+            BuiltinId::TestWithArgs => {
+                if args.len() != 2 {
+                    return Err(self.type_err(
+                        "test.assert",
+                        span,
+                        "'with_args' takes 2 arguments",
+                    ));
+                }
+                let list_text = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::List(WTY_TEXT),
+                    span,
+                )?;
+                let t0 = self.check_expr(&args[0], Some(list_text))?;
+                let elem = self.expect_list_elem(t0, args[0].span, "test.assert")?;
+                self.wpool.unify(
+                    elem,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "test.assert",
+                )?;
+                let ret_ty = match expected {
+                    Some(e) => e,
+                    None => self.wpool.fresh_var(self.work, self.core, span)?,
+                };
+                let exp_fn = self.make_fn_type(&[], ret_ty, span)?;
+                let tf = self.check_expr(&args[1], Some(exp_fn))?;
+                self.unify_callback(tf, exp_fn, args[1].span, "test.assert")?;
+                Ok(ret_ty)
+            }
+
+            // ── 標準入出力・引数 (`rin:io`) ─────────────────────────
+            BuiltinId::IoPrint | BuiltinId::IoPrintln => {
+                for arg in args {
+                    let _ = self.check_expr(arg, None)?;
+                }
+                Ok(WTY_VOID)
+            }
+            BuiltinId::IoStdin => {
+                if !args.is_empty() {
+                    return Err(self.type_err("io.stdin", span, "'stdin' takes 0 arguments"));
+                }
+                Ok(WTY_TEXT)
+            }
+            BuiltinId::IoArgs => {
+                if !args.is_empty() {
+                    return Err(self.type_err("io.args", span, "'args' takes 0 arguments"));
+                }
+                self.wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::List(WTY_TEXT), span)
+            }
+            BuiltinId::IoFlag => {
+                if args.len() != 1 {
+                    return Err(self.type_err("io.args-parse", span, "'flag' takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "io.args-parse",
+                )?;
+                Ok(WTY_BOOL)
+            }
+            BuiltinId::IoOpt => {
+                if args.len() != 1 {
+                    return Err(self.type_err("io.args-parse", span, "'opt' takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "io.args-parse",
+                )?;
+                self.wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::Option(WTY_TEXT), span)
+            }
+            BuiltinId::IoOpts => {
+                if args.len() != 1 {
+                    return Err(self.type_err("io.args-parse", span, "'opts' takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "io.args-parse",
+                )?;
+                self.wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::List(WTY_TEXT), span)
+            }
+            BuiltinId::IoPositional => {
+                if !args.is_empty() {
+                    return Err(self.type_err(
+                        "io.args-parse",
+                        span,
+                        "'positional' takes 0 arguments",
+                    ));
+                }
+                self.wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::List(WTY_TEXT), span)
+            }
         }
     }
 

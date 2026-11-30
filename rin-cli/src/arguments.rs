@@ -1,5 +1,5 @@
 //! Suzと同様に、OS文字列のパスを保ったままコマンドとオプションを検査する。
-use rin::Limits;
+use rin::{Limits, Permission, Permissions};
 use std::{collections::BTreeSet, ffi::OsString, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -24,6 +24,7 @@ pub struct Options {
     pub module_paths: Vec<PathBuf>,
     pub filter: Option<String>,
     pub limits: Limits,
+    pub permissions: Permissions,
     pub format: Format,
 }
 
@@ -51,6 +52,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
         module_paths: Vec::new(),
         filter: None,
         limits: Limits::default(),
+        permissions: Permissions::none(),
         format: Format::Text,
     };
     let mut seen = BTreeSet::new();
@@ -68,10 +70,13 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
                     continue;
                 }
                 Some(
-                    name @ ("--module-path" | "--filter" | "--steps" | "--depth" | "--memory"
-                    | "--format"),
+                    name @ ("--module-path" | "--allow" | "--filter" | "--steps" | "--depth"
+                    | "--memory" | "--format"),
                 ) => {
-                    if name != "--module-path" && !seen.insert(name.to_string()) {
+                    if name != "--module-path"
+                        && name != "--allow"
+                        && !seen.insert(name.to_string())
+                    {
                         return Err(format!("duplicate {name} option"));
                     }
                     let value = args
@@ -86,6 +91,12 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
                         .to_str()
                         .ok_or_else(|| format!("expected UTF-8 text after {name}"))?;
                     match name {
+                        "--allow" => match text {
+                            "io" => {
+                                options.permissions = options.permissions.enable(Permission::Io)
+                            }
+                            _ => return Err(format!("unknown permission after --allow: {text}")),
+                        },
                         "--filter" => options.filter = Some(text.into()),
                         "--steps" => {
                             options.limits.steps =

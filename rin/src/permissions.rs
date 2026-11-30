@@ -114,7 +114,13 @@ pub(crate) fn is_test_builtin_module(path: &str) -> bool {
 }
 
 /// `rin:test` の公開シンボル名一覧（ASCII 辞書順）。
-pub(crate) const RIN_TEST_EXPORT_NAMES: [&str; 2] = ["assert", "assert_eq"];
+pub(crate) const RIN_TEST_EXPORT_NAMES: [&str; 5] = [
+    "assert",
+    "assert_eq",
+    "capture_output",
+    "with_args",
+    "with_stdin",
+];
 
 /// `rin:test` の公開シンボルを名前で検索する。
 #[inline]
@@ -123,6 +129,38 @@ pub(crate) fn lookup_rin_test_export(name: &str) -> Option<crate::bytecode::Buil
     match name {
         "assert" => Some(BuiltinId::TestAssert),
         "assert_eq" => Some(BuiltinId::TestAssertEq),
+        "capture_output" => Some(BuiltinId::TestCaptureOutput),
+        "with_args" => Some(BuiltinId::TestWithArgs),
+        "with_stdin" => Some(BuiltinId::TestWithStdin),
+        _ => None,
+    }
+}
+
+/// `rin:io` の公開シンボル名一覧（ASCII 辞書順）。
+pub(crate) const RIN_IO_EXPORT_NAMES: [&str; 8] = [
+    "args",
+    "flag",
+    "opt",
+    "opts",
+    "positional",
+    "print",
+    "println",
+    "stdin",
+];
+
+/// `rin:io` の公開シンボルを名前で検索する。
+#[inline]
+pub(crate) fn lookup_rin_io_export(name: &str) -> Option<crate::bytecode::BuiltinId> {
+    use crate::bytecode::BuiltinId;
+    match name {
+        "args" => Some(BuiltinId::IoArgs),
+        "flag" => Some(BuiltinId::IoFlag),
+        "opt" => Some(BuiltinId::IoOpt),
+        "opts" => Some(BuiltinId::IoOpts),
+        "positional" => Some(BuiltinId::IoPositional),
+        "print" => Some(BuiltinId::IoPrint),
+        "println" => Some(BuiltinId::IoPrintln),
+        "stdin" => Some(BuiltinId::IoStdin),
         _ => None,
     }
 }

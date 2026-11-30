@@ -3,7 +3,7 @@
 use crate::ast::{Expr, ExprKind, children};
 use crate::parser::{OwnedAst, parse_owned, parse_tests};
 use crate::pool::{Obj, Pool, RVal};
-use crate::{Builder, Error, HeapAllocator, Limits, Span, StackFrame};
+use crate::{Builder, Error, HeapAllocator, Limits, Permissions, Span, StackFrame};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -13,6 +13,18 @@ pub const MAX_FAILURES_PER_TEST: usize = 64;
 pub const MAX_VALUE_DISPLAY_BYTES: usize = 4_096;
 /// 失敗記録 1 件あたり `actual` / `expected` それぞれの展開ノード上限。
 pub const MAX_VALUE_DISPLAY_NODES: usize = 4_096;
+/// 1 テストあたり保持する捕捉されなかった出力の最大 UTF-8 バイト数（64 KiB）。
+pub const MAX_TEST_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// テスト実行オプション（権限・既定の標準入力・コマンドライン引数・フィルタ・上限）。
+#[derive(Debug, Clone, Default)]
+pub struct TestOptions<'a> {
+    pub limits: Limits,
+    pub filter: Option<&'a str>,
+    pub permissions: Permissions,
+    pub stdin: &'a str,
+    pub args: &'a [&'a str],
+}
 
 /// アサーションの種別（ソースの別名ではなく組み込み関数の同一性で決まる）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +119,8 @@ pub struct TestResult {
     pub failures: Vec<CheckFailure>,
     pub omitted_failures: usize,
     pub error: Option<Error>,
+    pub output: String,
+    pub output_truncated: bool,
 }
 
 /// テストを実行する前の構文・モジュール検査エラー。
@@ -425,6 +439,32 @@ pub(crate) fn format_rval_bounded(val: RVal, pool: &Pool<'_>) -> (String, bool) 
     (buf.out, buf.truncated)
 }
 
+/// テストランナー側の捕捉されなかった出力を最大 64 KiB の有効 UTF-8 接頭部分として集約する。
+#[derive(Default)]
+struct BoundedOutput {
+    buf: String,
+    truncated: bool,
+}
+
+impl BoundedOutput {
+    fn push_str(&mut self, s: &str) {
+        if s.is_empty() || self.truncated {
+            return;
+        }
+        let remaining = MAX_TEST_OUTPUT_BYTES.saturating_sub(self.buf.len());
+        if s.len() <= remaining {
+            self.buf.push_str(s);
+            return;
+        }
+        let mut cut = remaining;
+        while cut > 0 && !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        self.buf.push_str(&s[..cut]);
+        self.truncated = true;
+    }
+}
+
 /// `(名前, ソース)` の列からテストを実行する。モジュールは import の依存順に読み込む。
 /// テストファイルごとの定義・import は各テストの直前に新しい環境で評価する。
 pub fn run(sources: &[(&str, &str)], modules: &[(&str, &str)], limits: Limits) -> TestReport {
@@ -438,8 +478,25 @@ pub fn run_filtered(
     limits: Limits,
     filter: Option<&str>,
 ) -> TestReport {
+    run_with_options(
+        sources,
+        modules,
+        &TestOptions {
+            limits,
+            filter,
+            ..TestOptions::default()
+        },
+    )
+}
+
+/// 権限・既定入力（`stdin`・`args`）・フィルタ・上限を指定してテストを実行する。
+pub fn run_with_options(
+    sources: &[(&str, &str)],
+    modules: &[(&str, &str)],
+    options: &TestOptions<'_>,
+) -> TestReport {
     let mut report = TestReport::default();
-    if let Err(error) = validate_modules(modules) {
+    if let Err(error) = validate_modules(modules, options.permissions) {
         report.errors.push(*error);
         return report;
     }
@@ -455,20 +512,37 @@ pub fn run_filtered(
             }
         };
         for test in &program.tests {
-            if filter.is_some_and(|pattern| !test.name.contains(pattern)) {
+            if options
+                .filter
+                .is_some_and(|pattern| !test.name.contains(pattern))
+            {
                 continue;
             }
             let mut alloc = HeapAllocator;
             let mut machine = Builder::new_for_test(
                 crate::Config {
-                    limits,
+                    limits: options.limits,
+                    permissions: options.permissions,
                     ..crate::Config::default()
                 },
                 &mut alloc,
             );
-            let mut error = machine.load_modules(modules).err();
+            let mut out_acc = BoundedOutput::default();
+            let mut error = if !options.stdin.is_empty() {
+                machine.set_stdin(options.stdin).err()
+            } else {
+                None
+            };
+            if error.is_none() && !options.args.is_empty() {
+                error = machine.set_args(options.args).err();
+            }
+            if error.is_none() {
+                error = machine.load_modules(modules).err();
+                out_acc.push_str(machine.output());
+            }
             if error.is_none() {
                 error = machine.run_test(&program.setup, &test.body).err();
+                out_acc.push_str(machine.output());
             }
             let (failures, omitted_failures) = machine.take_test_failures();
             let status = if error.is_some() {
@@ -486,6 +560,8 @@ pub fn run_filtered(
                 failures,
                 omitted_failures,
                 error,
+                output: out_acc.buf,
+                output_truncated: out_acc.truncated,
             });
         }
     }
@@ -616,7 +692,10 @@ fn validate(root: &Expr, in_test: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
+fn validate_modules(
+    modules: &[(&str, &str)],
+    permissions: Permissions,
+) -> Result<(), Box<SourceError>> {
     let mut names = BTreeMap::new();
     let mut dependencies = Vec::new();
     for (i, &(name, source)) in modules.iter().enumerate() {
@@ -687,7 +766,10 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
                 {
                     continue;
                 }
-                if crate::permissions::builtin_module_permission(dep).is_some() {
+                if let Some(perm) = crate::permissions::builtin_module_permission(dep) {
+                    if permissions.is_enabled(perm) {
+                        continue;
+                    }
                     return Err(Box::new(SourceError {
                         source: modules[i].0.into(),
                         error: Error::new(
@@ -723,6 +805,8 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
                 && dependencies[i].iter().all(|(dep, _)| {
                     crate::permissions::is_pure_builtin_module(dep)
                         || crate::permissions::is_test_builtin_module(dep)
+                        || crate::permissions::builtin_module_permission(dep)
+                            .is_some_and(|p| permissions.is_enabled(p))
                         || done.contains(&names[dep.as_str()])
                 })
         });
@@ -744,6 +828,8 @@ fn validate_modules(modules: &[(&str, &str)]) -> Result<(), Box<SourceError>> {
                     .find(|(dep, _)| {
                         !crate::permissions::is_pure_builtin_module(dep)
                             && !crate::permissions::is_test_builtin_module(dep)
+                            && !crate::permissions::builtin_module_permission(dep)
+                                .is_some_and(|p| permissions.is_enabled(p))
                             && !done.contains(&names[dep.as_str()])
                     })
                     .unwrap();

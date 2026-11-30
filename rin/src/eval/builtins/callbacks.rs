@@ -12,6 +12,9 @@ pub(in crate::eval) enum CallbackKind {
     FlatMap,
     Fold,
     SortBy,
+    TestCaptureOutput,
+    TestWithStdin,
+    TestWithArgs,
 }
 
 impl CallbackKind {
@@ -25,6 +28,9 @@ impl CallbackKind {
             BuiltinId::FlatMap => Self::FlatMap,
             BuiltinId::Fold => Self::Fold,
             BuiltinId::SortBy => Self::SortBy,
+            BuiltinId::TestCaptureOutput => Self::TestCaptureOutput,
+            BuiltinId::TestWithStdin => Self::TestWithStdin,
+            BuiltinId::TestWithArgs => Self::TestWithArgs,
             _ => unreachable!(),
         }
     }
@@ -39,6 +45,9 @@ impl CallbackKind {
             Self::FlatMap => BuiltinId::FlatMap,
             Self::Fold => BuiltinId::Fold,
             Self::SortBy => BuiltinId::SortBy,
+            Self::TestCaptureOutput => BuiltinId::TestCaptureOutput,
+            Self::TestWithStdin => BuiltinId::TestWithStdin,
+            Self::TestWithArgs => BuiltinId::TestWithArgs,
         }
     }
 
@@ -52,6 +61,9 @@ impl CallbackKind {
             Self::FlatMap => "flat_map",
             Self::Fold => "fold",
             Self::SortBy => "sort_by",
+            Self::TestCaptureOutput => "capture_output",
+            Self::TestWithStdin => "with_stdin",
+            Self::TestWithArgs => "with_args",
         }
     }
 }
@@ -69,6 +81,9 @@ pub(in crate::eval) struct BuiltinFrame {
     pub(in crate::eval) keyed: RawVec<(RVal, RVal)>,
     pub(in crate::eval) acc: RVal,
     pub(in crate::eval) cleanup_stack_to: usize,
+    pub(in crate::eval) saved_output: Option<crate::eval::IoBuffer>,
+    pub(in crate::eval) saved_stdin: Option<Option<crate::pool::ObjId>>,
+    pub(in crate::eval) saved_args: Option<RVal>,
 }
 
 pub(in crate::eval) enum CallbackStep {
@@ -96,6 +111,20 @@ impl Runner<'_, '_> {
             self.pool.release_val(k);
         }
         frame.keyed.clear();
+        if let Some(prev_out) = frame.saved_output.take() {
+            self.io.capture_depth = self.io.capture_depth.saturating_sub(1);
+            let mut cap = std::mem::replace(&mut self.io.output, prev_out);
+            cap.clear_and_free(self.pool);
+        }
+        if let Some(prev_stdin) = frame.saved_stdin.take()
+            && let Some(cur) = std::mem::replace(&mut self.io.stdin, prev_stdin)
+        {
+            self.pool.release(cur);
+        }
+        if let Some(prev_args) = frame.saved_args.take() {
+            let cur = std::mem::replace(&mut self.io.args, prev_args);
+            self.pool.release_val(cur);
+        }
     }
 
     pub(in crate::eval) fn start_callback_builtin(
@@ -106,6 +135,179 @@ impl Runner<'_, '_> {
         cleanup_stack_to: usize,
     ) -> Result<(Option<BuiltinFrame>, CallbackStep), ErrRecorded> {
         let kind = CallbackKind::from_builtin(b);
+        match kind {
+            CallbackKind::TestCaptureOutput => {
+                let [thunk] = args else {
+                    return Err(self.err_runtime(
+                        "test.assert",
+                        span,
+                        "'capture_output' takes 1 argument",
+                    ));
+                };
+                self.pool.retain_val(*thunk);
+                self.io.capture_depth += 1;
+                let prev_out = std::mem::replace(&mut self.io.output, crate::eval::IoBuffer::new());
+                let frame = BuiltinFrame {
+                    kind,
+                    span,
+                    callback: *thunk,
+                    items_owner: RVal::Void,
+                    cur_item: RVal::Void,
+                    next_cur: RVal::Void,
+                    out: RawVec::new(),
+                    keyed: RawVec::new(),
+                    acc: RVal::Void,
+                    cleanup_stack_to,
+                    saved_output: Some(prev_out),
+                    saved_stdin: None,
+                    saved_args: None,
+                };
+                return Ok((
+                    Some(frame),
+                    CallbackStep::Invoke {
+                        callee: *thunk,
+                        args: [RVal::Void, RVal::Void],
+                        argc: 0,
+                        span,
+                        builtin_id: BuiltinId::TestCaptureOutput,
+                    },
+                ));
+            }
+            CallbackKind::TestWithStdin => {
+                let [input, thunk] = args else {
+                    return Err(self.err_runtime(
+                        "test.assert",
+                        span,
+                        "'with_stdin' takes 2 arguments",
+                    ));
+                };
+                let RVal::Obj(sid) = *input else {
+                    let tname = input.type_name(self.pool);
+                    return Err(self.err_runtime_fmt(
+                        "test.assert",
+                        span,
+                        format_args!("'with_stdin' expects text, got {tname}"),
+                    ));
+                };
+                let Obj::Str(os) = *self.pool.get(sid) else {
+                    let tname = input.type_name(self.pool);
+                    return Err(self.err_runtime_fmt(
+                        "test.assert",
+                        span,
+                        format_args!("'with_stdin' expects text, got {tname}"),
+                    ));
+                };
+                let new_stdin = if os.len() == 0 {
+                    None
+                } else {
+                    self.pool.retain_val(*input);
+                    Some(sid)
+                };
+                let prev_stdin = std::mem::replace(&mut self.io.stdin, new_stdin);
+                self.pool.retain_val(*thunk);
+                let frame = BuiltinFrame {
+                    kind,
+                    span,
+                    callback: *thunk,
+                    items_owner: RVal::Void,
+                    cur_item: RVal::Void,
+                    next_cur: RVal::Void,
+                    out: RawVec::new(),
+                    keyed: RawVec::new(),
+                    acc: RVal::Void,
+                    cleanup_stack_to,
+                    saved_output: None,
+                    saved_stdin: Some(prev_stdin),
+                    saved_args: None,
+                };
+                return Ok((
+                    Some(frame),
+                    CallbackStep::Invoke {
+                        callee: *thunk,
+                        args: [RVal::Void, RVal::Void],
+                        argc: 0,
+                        span,
+                        builtin_id: BuiltinId::TestWithStdin,
+                    },
+                ));
+            }
+            CallbackKind::TestWithArgs => {
+                let [arg_list, thunk] = args else {
+                    return Err(self.err_runtime(
+                        "test.assert",
+                        span,
+                        "'with_args' takes 2 arguments",
+                    ));
+                };
+                let mut cur = *arg_list;
+                loop {
+                    match cur {
+                        RVal::EmptyList => break,
+                        RVal::Obj(id) => match *self.pool.get(id) {
+                            Obj::Cons { head, tail, .. } => {
+                                let is_text = matches!(head, RVal::Obj(hid) if matches!(*self.pool.get(hid), Obj::Str(_)));
+                                if !is_text {
+                                    let tname = head.type_name(self.pool);
+                                    return Err(self.err_runtime_fmt(
+                                        "test.assert",
+                                        span,
+                                        format_args!(
+                                            "'with_args' expects list of text, got element {tname}"
+                                        ),
+                                    ));
+                                }
+                                cur = tail;
+                            }
+                            _ => {
+                                let tname = arg_list.type_name(self.pool);
+                                return Err(self.err_runtime_fmt(
+                                    "test.assert",
+                                    span,
+                                    format_args!("'with_args' expects list of text, got {tname}"),
+                                ));
+                            }
+                        },
+                        _ => {
+                            let tname = arg_list.type_name(self.pool);
+                            return Err(self.err_runtime_fmt(
+                                "test.assert",
+                                span,
+                                format_args!("'with_args' expects list of text, got {tname}"),
+                            ));
+                        }
+                    }
+                }
+                self.pool.retain_val(*arg_list);
+                let prev_args = std::mem::replace(&mut self.io.args, *arg_list);
+                self.pool.retain_val(*thunk);
+                let frame = BuiltinFrame {
+                    kind,
+                    span,
+                    callback: *thunk,
+                    items_owner: RVal::Void,
+                    cur_item: RVal::Void,
+                    next_cur: RVal::Void,
+                    out: RawVec::new(),
+                    keyed: RawVec::new(),
+                    acc: RVal::Void,
+                    cleanup_stack_to,
+                    saved_output: None,
+                    saved_stdin: None,
+                    saved_args: Some(prev_args),
+                };
+                return Ok((
+                    Some(frame),
+                    CallbackStep::Invoke {
+                        callee: *thunk,
+                        args: [RVal::Void, RVal::Void],
+                        argc: 0,
+                        span,
+                        builtin_id: BuiltinId::TestWithArgs,
+                    },
+                ));
+            }
+            _ => {}
+        }
         let (f, init_val, list_v) = match kind {
             CallbackKind::Fold => {
                 let [f, init, list_v] = args else {
@@ -158,6 +360,9 @@ impl Runner<'_, '_> {
                     self.pool.retain_val(v);
                     v
                 }
+                CallbackKind::TestCaptureOutput
+                | CallbackKind::TestWithStdin
+                | CallbackKind::TestWithArgs => unreachable!(),
             };
             return Ok((None, CallbackStep::Done(done)));
         };
@@ -195,6 +400,9 @@ impl Runner<'_, '_> {
             keyed: RawVec::new(),
             acc,
             cleanup_stack_to,
+            saved_output: None,
+            saved_stdin: None,
+            saved_args: None,
         };
         let step = CallbackStep::Invoke {
             callee: f,
@@ -326,6 +534,28 @@ impl Runner<'_, '_> {
                 self.pool.release_val(frame.acc);
                 frame.acc = result;
             }
+            CallbackKind::TestCaptureOutput => {
+                self.pool.release_val(result);
+                let prev_out = frame.saved_output.take().expect("saved_output");
+                self.io.capture_depth = self.io.capture_depth.saturating_sub(1);
+                let mut cap = std::mem::replace(&mut self.io.output, prev_out);
+                let res = self.pool.alloc_str(cap.as_str(), span);
+                cap.clear_and_free(self.pool);
+                return Ok(CallbackStep::Done(RVal::Obj(res?)));
+            }
+            CallbackKind::TestWithStdin => {
+                let prev_stdin = frame.saved_stdin.take().expect("saved_stdin");
+                if let Some(cur) = std::mem::replace(&mut self.io.stdin, prev_stdin) {
+                    self.pool.release(cur);
+                }
+                return Ok(CallbackStep::Done(result));
+            }
+            CallbackKind::TestWithArgs => {
+                let prev_args = frame.saved_args.take().expect("saved_args");
+                let cur = std::mem::replace(&mut self.io.args, prev_args);
+                self.pool.release_val(cur);
+                return Ok(CallbackStep::Done(result));
+            }
             CallbackKind::SortBy => {
                 if frame
                     .keyed
@@ -374,6 +604,9 @@ impl Runner<'_, '_> {
                 res?
             }
             CallbackKind::Fold => std::mem::replace(&mut frame.acc, RVal::Void),
+            CallbackKind::TestCaptureOutput
+            | CallbackKind::TestWithStdin
+            | CallbackKind::TestWithArgs => unreachable!(),
             CallbackKind::SortBy => {
                 let n = frame.keyed.len();
                 if !self.charge_sort(frame.keyed.as_slice().iter().map(|(k, _)| *k), n) {

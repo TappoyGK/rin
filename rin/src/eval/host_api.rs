@@ -314,6 +314,7 @@ impl EnvState<'_> {
 
     pub(super) fn eval_building_ref(&mut self, source: &str) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
+        self.io.reset_output(&mut self.pool);
         let mark = self.pool.work.mark(&self.pool.core);
         let exprs =
             match parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false) {
@@ -383,6 +384,7 @@ impl EnvState<'_> {
         bindings: &[(&str, &str, Val)],
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
+        self.io.reset_output(&mut self.pool);
         let outer_mark = self.pool.work.mark(&self.pool.core);
         let res = self.eval_frozen_vals_inner(source, bindings);
         self.syms.clear_temp();
@@ -534,6 +536,7 @@ impl EnvState<'_> {
         bindings: &[(&str, crate::TypeHandle, Val)],
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
+        self.io.reset_output(&mut self.pool);
         let outer_mark = self.pool.work.mark(&self.pool.core);
         let res = self.eval_frozen_typed_vals_inner(source, bindings);
         self.syms.clear_temp();
@@ -658,6 +661,7 @@ impl EnvState<'_> {
         frozen: bool,
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
+        self.io.reset_output(&mut self.pool);
         let Some((sym_id, callee)) = self
             .syms
             .get(fn_name)
@@ -691,6 +695,7 @@ impl EnvState<'_> {
         frozen: bool,
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
         self.clear_last_result();
+        self.io.reset_output(&mut self.pool);
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
             if mod_name == "rin:core" {
                 let Some(bid) = lookup_rin_core_export(fn_name) else {
@@ -779,14 +784,21 @@ impl EnvState<'_> {
                     );
                     return Err(self.pool.core.error.as_ref());
                 }
-                let out = self.pool.core.error.begin_msg(
-                    "expr.module",
-                    ErrorKind::Runtime,
-                    Span::default(),
-                );
-                let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
-                write_available(out, "exports", std::iter::empty::<&str>());
-                return Err(self.pool.core.error.as_ref());
+                match perm {
+                    Permission::Io => {
+                        if let Some(bid) = lookup_rin_io_export(fn_name) {
+                            return self.call_rval_vals_ref(RVal::Builtin(bid), None, args, frozen);
+                        }
+                        let out = self.pool.core.error.begin_msg(
+                            "expr.module",
+                            ErrorKind::Runtime,
+                            Span::default(),
+                        );
+                        let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                        write_available(out, "exports", RIN_IO_EXPORT_NAMES.into_iter());
+                        return Err(self.pool.core.error.as_ref());
+                    }
+                }
             }
             let out =
                 self.pool
@@ -1289,3 +1301,116 @@ impl Machine<'_> {
         self.inner.call_in_vals_ref(mod_name, fn_name, args, true)
     }
 }
+
+macro_rules! impl_io_api {
+    ($ty:ident) => {
+        impl<'a> $ty<'a> {
+            /// `rin:io` の標準入力（`io.stdin`）を設定する（システムヒープ不使用）。
+            ///
+            /// 確保に失敗した場合は元の設定を維持して `ErrorRef` を返す。
+            pub fn set_stdin_ref(&mut self, input: &str) -> Result<(), ErrorRef<'_>> {
+                match self
+                    .inner
+                    .io
+                    .set_stdin(&mut self.inner.pool, input, Span::default())
+                {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(self.inner.pool.core.error.as_ref()),
+                }
+            }
+
+            /// `rin:io` のコマンドライン引数（`io.args`）を設定する（システムヒープ不使用）。
+            ///
+            /// 確保に失敗した場合は元の設定を維持して `ErrorRef` を返す。
+            pub fn set_args_ref(&mut self, args: &[&str]) -> Result<(), ErrorRef<'_>> {
+                match self
+                    .inner
+                    .io
+                    .set_args(&mut self.inner.pool, args, Span::default())
+                {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(self.inner.pool.core.error.as_ref()),
+                }
+            }
+
+            /// `rin:io` の標準入力（`io.stdin`）を設定する。
+            ///
+            /// 確保に失敗した場合は元の設定を維持して `Error` を返す。
+            #[cfg(feature = "std-value")]
+            pub fn set_stdin(&mut self, input: &str) -> Result<(), Error> {
+                self.inner
+                    .io
+                    .set_stdin(&mut self.inner.pool, input, Span::default())
+                    .map_err(|_| self.inner.pool.core.error.to_owned_error())
+            }
+
+            /// `rin:io` のコマンドライン引数（`io.args`）を設定する。
+            ///
+            /// 確保に失敗した場合は元の設定を維持して `Error` を返す。
+            #[cfg(feature = "std-value")]
+            pub fn set_args(&mut self, args: &[&str]) -> Result<(), Error> {
+                self.inner
+                    .io
+                    .set_args(&mut self.inner.pool, args, Span::default())
+                    .map_err(|_| self.inner.pool.core.error.to_owned_error())
+            }
+
+            /// 直前の最外側評価・呼び出し・読み込み操作の出力を借用ビューとして返す（システムヒープ不使用）。
+            ///
+            /// `Permission::Io` が無効な場合、または出力先シンクを設定している場合は常に空文字列を返す。
+            /// 評価結果やエラーを消さない。
+            pub fn output(&self) -> &str {
+                self.inner
+                    .io
+                    .output_str(self.inner.permissions.is_enabled(Permission::Io))
+            }
+
+            /// 直前の最外側評価・呼び出し・読み込み操作の出力を所有 `String` として取り出し、バッファを空にする。
+            ///
+            /// `Permission::Io` が無効な場合、または出力先シンクを設定している場合は常に空文字列を返す。
+            /// 評価結果やエラーを消さない。
+            #[cfg(feature = "std-value")]
+            pub fn take_output(&mut self) -> String {
+                let s = self.output().to_owned();
+                self.inner.io.reset_output(&mut self.inner.pool);
+                s
+            }
+
+            /// 出力先シンクを設定する（`None` でバッファ方式に戻す）。
+            ///
+            /// シンク設定時はバッファを空にする。
+            pub fn set_output_sink(&mut self, sink: Option<&'a mut dyn OutputSink>) {
+                self.inner.io.reset_output(&mut self.inner.pool);
+                self.inner.io.sink = sink.map(OutputTarget::Rust);
+            }
+
+            /// C FFI 用に逆順イテレータから `args` をゼロヒープで設定する。
+            pub(crate) fn set_args_rev_iter_ref<'s>(
+                &mut self,
+                rev_args: impl Iterator<Item = &'s str>,
+            ) -> Result<(), ErrorRef<'_>> {
+                match self.inner.io.set_args_rev_iter(
+                    &mut self.inner.pool,
+                    rev_args,
+                    Span::default(),
+                ) {
+                    Ok(()) => Ok(()),
+                    Err(_) => Err(self.inner.pool.core.error.as_ref()),
+                }
+            }
+
+            /// C FFI 用の出力先シンクを設定する（`None` でバッファ方式に戻す）。
+            pub(crate) fn set_c_output_sink(
+                &mut self,
+                write: Option<unsafe extern "C" fn(*mut std::ffi::c_void, *const u8, usize)>,
+                user_data: *mut std::ffi::c_void,
+            ) {
+                self.inner.io.reset_output(&mut self.inner.pool);
+                self.inner.io.sink = write.map(|write| OutputTarget::C { write, user_data });
+            }
+        }
+    };
+}
+
+impl_io_api!(Builder);
+impl_io_api!(Machine);

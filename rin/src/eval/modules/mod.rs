@@ -22,6 +22,7 @@ impl EnvState<'_> {
         name: &str,
         source: &str,
     ) -> Result<(), ErrRecorded> {
+        self.io.reset_output(&mut self.pool);
         self.load_module_inner_with_id(name, source).map(|_| ())
     }
 
@@ -205,6 +206,7 @@ impl EnvState<'_> {
         args: &[Value],
         frozen: bool,
     ) -> Result<Value, Error> {
+        self.io.reset_output(&mut self.pool);
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
             if mod_name == "rin:core" {
                 let Some(bid) = lookup_rin_core_export(fn_name) else {
@@ -290,14 +292,21 @@ impl EnvState<'_> {
                     );
                     return Err(self.pool.core.error.to_owned_error());
                 }
-                let out = self.pool.core.error.begin_msg(
-                    "expr.module",
-                    ErrorKind::Runtime,
-                    Span::default(),
-                );
-                let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
-                write_available(out, "exports", std::iter::empty::<&str>());
-                return Err(self.pool.core.error.to_owned_error());
+                match perm {
+                    Permission::Io => {
+                        if let Some(bid) = lookup_rin_io_export(fn_name) {
+                            return self.call_rval(RVal::Builtin(bid), None, args, frozen);
+                        }
+                        let out = self.pool.core.error.begin_msg(
+                            "expr.module",
+                            ErrorKind::Runtime,
+                            Span::default(),
+                        );
+                        let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                        write_available(out, "exports", RIN_IO_EXPORT_NAMES.into_iter());
+                        return Err(self.pool.core.error.to_owned_error());
+                    }
+                }
             }
             let out =
                 self.pool
