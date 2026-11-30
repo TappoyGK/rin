@@ -111,7 +111,7 @@ impl IncompleteScanner {
     pub fn feed(&mut self, input: &str) -> bool {
         if let Some(wait) = &mut self.multiline_wait {
             let added = &input[wait.scanned_up_to..];
-            if !contains_line_start_triple_quote(added) {
+            if !added.contains("\"\"\"") {
                 wait.scanned_up_to = input.len();
                 return true;
             }
@@ -180,17 +180,6 @@ impl IncompleteScanner {
             }
         }
     }
-}
-
-#[cfg(feature = "std-value")]
-fn contains_line_start_triple_quote(s: &str) -> bool {
-    for line in s.split('\n') {
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        if trimmed.starts_with("\"\"\"") {
-            return true;
-        }
-    }
-    false
 }
 
 /// 1 回の呼び出しで入力文字列が未完状態かを判定する簡易関数。

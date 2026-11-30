@@ -590,6 +590,17 @@ big
         "binding 'big' must remain defined after display failure: stdout={stdout}"
     );
 
+    // Misplaced `"""` inside multiline string must be diagnosed immediately without swallowing later lines
+    let misplaced = "\"\"\"\nab\"\"\"\n(+ 1 2)\n(+ 3 4)\n:quit\n";
+    let out = f.run_with_stdin(&["repl"], misplaced.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n7\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("src.string"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
     // Large multiline input (5000 lines) completes quickly in linear time via IncompleteScanner
     let mut many_lines = String::from("(len [\n");
     for _ in 0..5000 {
