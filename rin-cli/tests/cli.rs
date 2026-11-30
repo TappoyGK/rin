@@ -27,6 +27,20 @@ impl Fixture {
             .output()
             .unwrap()
     }
+    fn run_with_stdin(&self, args: &[&str], stdin_bytes: &[u8]) -> Output {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rin"))
+            .current_dir(&self.0)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin_bytes).unwrap();
+        child.wait_with_output().unwrap()
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -368,4 +382,265 @@ fn test_allow_io_cli_text_and_json_output() {
         json_stdout.contains("\"output_truncated\":false"),
         "json: {json_stdout}"
     );
+}
+
+#[test]
+fn run_basic_print_result_err_contract_args_and_stdin() {
+    let f = Fixture::new();
+
+    // 1. Normal execution with io.print, -- args, piped stdin, and integer return (exit 0)
+    f.write(
+        "main.rin",
+        r#"
+(import rin:io)
+(io.println (io.stdin) "|" (io.flag "v") "|" (io.opt "k") "|" (io.positional))
+42
+"#,
+    );
+    let out = f.run_with_stdin(
+        &["run", "main.rin", "--", "--v", "--k=hello", "pos1"],
+        b"piped-in",
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "piped-in|true|some(\"hello\")|[\"pos1\"]\n"
+    );
+
+    // 2. --print-result prints non-void result (ok(v) preserved), omits void
+    f.write("ok_val.rin", "ok(\"yes\")");
+    let out = f.run_with_stdin(&["run", "--print-result", "ok_val.rin"], b"");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "ok(\"yes\")\n");
+
+    f.write("void_val.rin", "(import rin:io) (io.print \"hi\")");
+    let out = f.run_with_stdin(&["run", "--print-result", "void_val.rin"], b"");
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "hi");
+
+    // 3. Final value err(v): prints v in [io.format] + newline to stderr, exit 1, not duplicated to stdout
+    f.write(
+        "err_val.rin",
+        "(import rin:io) (io.print \"out\") err(\"bad input\")",
+    );
+    let out = f.run_with_stdin(&["run", "--print-result", "err_val.rin"], b"");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "out");
+    assert_eq!(String::from_utf8_lossy(&out.stderr), "bad input\n");
+
+    // 4. Invalid UTF-8 on piped stdin -> exit 2
+    let out = f.run_with_stdin(&["run", "ok_val.rin"], &[0xff, 0xfe]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("UTF-8"));
+}
+
+#[test]
+fn run_module_resolution_unused_ambiguous_prefix_and_result_budget() {
+    let f = Fixture::new();
+
+    // Unused broken module in --module-path must NOT be executed
+    f.write("m1/used.rin", "(def x 10)");
+    f.write("m1/unused_boom.rin", "(def boom (/ 1 0))");
+    f.write("use_mod.rin", "(import used) (+ used.x 5)");
+    let out = f.run_with_stdin(
+        &[
+            "run",
+            "--module-path",
+            "m1",
+            "--print-result",
+            "use_mod.rin",
+        ],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "15\n");
+
+    // Duplicate module path across different roots -> ambiguous error
+    f.write("m2/used.rin", "(def x 20)");
+    let out = f.run_with_stdin(
+        &[
+            "run",
+            "--module-path",
+            "m1",
+            "--module-path",
+            "m2",
+            "use_mod.rin",
+        ],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ambiguous module 'used'"));
+
+    // Unsupported module prefix (non-rin:) -> error (exit 1)
+    f.write("bad_prefix.rin", "(import std:gui/window) 1");
+    let out = f.run_with_stdin(&["run", "--module-path", "m1", "bad_prefix.rin"], b"");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported module prefix"));
+
+    // Result formatting respects remaining step budget on shared DAG
+    f.write(
+        "big_dag.rin",
+        r#"
+(let (a ["x" "y"]
+      b [a a]
+      c [b b]
+      d [c c]
+      e [d d]
+      f [e e]
+      g [f f]
+      h [g g]
+      i [h h]
+      j [i i])
+  j)
+"#,
+    );
+    let out = f.run_with_stdin(
+        &["run", "--steps", "200", "--print-result", "big_dag.rin"],
+        b"",
+    );
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("step limit exceeded"));
+}
+
+#[test]
+fn repl_multiline_meta_commands_redef_display_failure_and_no_prompt_when_piped() {
+    let f = Fixture::new();
+    f.write("helper.rin", "(defn double ((x i64)) -> i64 (* x 2))");
+    f.write("in.txt", "hello-from-file");
+
+    let script = r#"
+(import rin:io)
+(def a 10)
+(def a 20)
+(+ a
+   5)
+"unterminated normal string
+"""
+:reset
+line2
+"""
+:load "helper.rin"
+(double a)
+:stdin "in.txt"
+(io.stdin)
+:args ["--flag" "--k=val" "pos"]
+(tuple (io.flag "flag") (io.opt "k") (io.positional))
+:stdin "nonexistent.txt"
+(io.stdin)
+:args [invalid]
+(io.flag "flag")
+:help
+:reset
+a
+(import rin:io)
+(io.stdin)
+(io.args)
+err("normal-value-in-repl")
+:quit
+"#;
+
+    let out = f.run_with_stdin(&["repl"], script.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    // No prompts on piped stdin
+    assert!(!stderr.contains("rin> "), "unexpected prompt: {stderr}");
+    assert!(!stderr.contains("...> "), "unexpected prompt: {stderr}");
+
+    // Redefinition error and unterminated normal string diagnosed immediately
+    assert!(stderr.contains("expr.def"), "stderr: {stderr}");
+    assert!(stderr.contains("src.string"), "stderr: {stderr}");
+    // Unknown name 'a' after :reset
+    assert!(stderr.contains("expr.name"), "stderr: {stderr}");
+
+    // Multiline addition, multiline string containing `:reset` literally, :load, :stdin, :args, err() display
+    assert!(stdout.contains("15\n"), "stdout: {stdout}");
+    assert!(stdout.contains("\":reset\\nline2\"\n"), "stdout: {stdout}");
+    assert!(stdout.contains("20\n"), "stdout: {stdout}");
+    assert!(stdout.contains("\"hello-from-file\"\n"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("(tuple true some(\"val\") [\"pos\"])\n"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Meta-commands"), "stdout: {stdout}");
+    assert!(stdout.contains("\"\"\n[]\n"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("err(\"normal-value-in-repl\")\n"),
+        "stdout: {stdout}"
+    );
+
+    // Display failure on huge shared DAG preserves committed binding in REPL
+    let dag_repl = r#"
+(def big (let (a ["x" "y"] b [a a] c [b b] d [c c] e [d d] f [e e] g [f f] h [g g] i [h h]) i))
+big
+(len big)
+:quit
+"#;
+    let out = f.run_with_stdin(&["repl", "--steps", "200"], dag_repl.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("evaluation succeeded, but failed to display result"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        stdout.contains("2\n"),
+        "binding 'big' must remain defined after display failure: stdout={stdout}"
+    );
+
+    // Misplaced `"""` inside multiline string must be diagnosed immediately without swallowing later lines
+    let misplaced = "\"\"\"\nab\"\"\"\n(+ 1 2)\n(+ 3 4)\n:quit\n";
+    let out = f.run_with_stdin(&["repl"], misplaced.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "3\n7\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("src.string"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Unterminated normal string inside multiline template `${...}` must be diagnosed immediately
+    let inner_err = "\"\"\"\n${(+ 1\n\"a\n(+ 40 2)\n:quit\n";
+    let out = f.run_with_stdin(&["repl"], inner_err.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("src.string"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Trailing backslash at end of line inside multiline string waits for closing `"""`,
+    // reports `[src.escape]`, and evaluates subsequent lines
+    let trailing_bs = "\"\"\"\n\\\n\"\"\"\n(+ 40 2)\n:quit\n";
+    let out = f.run_with_stdin(&["repl"], trailing_bs.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("src.escape"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Many escaped `\"""` lines inside a multiline string stay linear time
+    let mut escaped_ml = String::from("(fn () \"\"\"\n");
+    for _ in 0..5000 {
+        escaped_ml.push_str("  a\\\"\"\"\n");
+    }
+    escaped_ml.push_str("  \"\"\")\n:quit\n");
+    let out = f.run_with_stdin(&["repl"], escaped_ml.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "<fn>\n");
+
+    // Large multiline input (5000 lines) completes quickly in linear time via IncompleteScanner
+    let mut many_lines = String::from("(len [\n");
+    for _ in 0..5000 {
+        many_lines.push_str("  1\n");
+    }
+    many_lines.push_str("])\n:quit\n");
+    let out = f.run_with_stdin(&["repl"], many_lines.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "5000\n");
 }

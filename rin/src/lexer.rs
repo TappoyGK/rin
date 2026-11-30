@@ -52,6 +52,476 @@ pub struct Token {
     pub attached: bool,
 }
 
+/// 対話環境（REPL）向けに、行をまたいで状態を保持しながら未完入力を O(入力長) で判定するスキャナ。
+///
+/// 閉じられていない括弧 `(`・`[`・`{`、複数行文字列リテラル `"""..."""`、または
+/// テンプレート埋め込み `${...}` の途中で EOF に達した場合に `feed` が `true` を返す。
+/// 通常文字列 `"..."` の行末未閉鎖や括弧不一致など確定したエラーは `false` を返す。
+#[cfg(feature = "std-value")]
+pub struct IncompleteScanner {
+    pos: usize,
+    line: usize,
+    col: usize,
+    braces: Vec<BraceEntry>,
+    delims: Vec<u8>,
+    multiline_wait: Option<MultilineWait>,
+}
+
+#[cfg(feature = "std-value")]
+#[derive(Clone, Copy)]
+enum WaitFrame {
+    MultiStr { at_line_start: bool },
+    Expr { braces: u16 },
+    SingleStr,
+}
+
+#[cfg(feature = "std-value")]
+struct MultilineWait {
+    resume_pos: usize,
+    resume_line: usize,
+    resume_col: usize,
+    scanned_up_to: usize,
+    frames: Vec<WaitFrame>,
+}
+
+#[cfg(feature = "std-value")]
+enum WaitStep {
+    /// まだ複数行文字列が閉じていない（未完）。
+    StillIncomplete,
+    /// 最外の複数行文字列が閉じたので `resume_pos` から本物の字句解析を再開する。
+    Closed,
+    /// 確定した字句エラー（行途中の未エスケープ `"""`、通常文字列内の生改行、単独 CR 等）。
+    DefiniteError,
+}
+
+#[cfg(feature = "std-value")]
+impl MultilineWait {
+    fn new(resume_pos: usize, resume_line: usize, resume_col: usize, open_end: usize) -> Self {
+        Self {
+            resume_pos,
+            resume_line,
+            resume_col,
+            scanned_up_to: open_end,
+            frames: vec![WaitFrame::MultiStr {
+                at_line_start: true,
+            }],
+        }
+    }
+
+    /// `self.scanned_up_to..input.len()` の追記分だけを O(追記長) で走査し状態を更新する。
+    fn advance(&mut self, input: &str) -> WaitStep {
+        let b = input.as_bytes();
+        let mut p = self.scanned_up_to;
+
+        while p < b.len() {
+            let Some(&top) = self.frames.last() else {
+                self.scanned_up_to = p;
+                return WaitStep::Closed;
+            };
+            match top {
+                WaitFrame::MultiStr { at_line_start } => {
+                    let c = b[p];
+                    if at_line_start && (c == b' ' || c == b'\t') {
+                        p += 1;
+                        continue;
+                    }
+                    if c == b'"' && b.get(p + 1) == Some(&b'"') && b.get(p + 2) == Some(&b'"') {
+                        if at_line_start {
+                            p += 3;
+                            self.frames.pop();
+                            if self.frames.is_empty() {
+                                self.scanned_up_to = p;
+                                return WaitStep::Closed;
+                            }
+                            continue;
+                        }
+                        self.scanned_up_to = p;
+                        return WaitStep::DefiniteError;
+                    }
+                    if c == b'\\' {
+                        if p + 1 >= b.len() || b[p + 1] == b'\n' || b[p + 1] == b'\r' {
+                            p += 1;
+                        } else {
+                            p += 2;
+                        }
+                        if let Some(WaitFrame::MultiStr { at_line_start }) = self.frames.last_mut()
+                        {
+                            *at_line_start = false;
+                        }
+                        continue;
+                    }
+                    if c == b'$' && b.get(p + 1) == Some(&b'{') {
+                        if let Some(WaitFrame::MultiStr { at_line_start }) = self.frames.last_mut()
+                        {
+                            *at_line_start = false;
+                        }
+                        p += 2;
+                        self.frames.push(WaitFrame::Expr { braces: 0 });
+                        continue;
+                    }
+                    if c == b'\n' {
+                        p += 1;
+                        if let Some(WaitFrame::MultiStr { at_line_start }) = self.frames.last_mut()
+                        {
+                            *at_line_start = true;
+                        }
+                        continue;
+                    }
+                    if c == b'\r' {
+                        if b.get(p + 1) == Some(&b'\n') {
+                            p += 2;
+                            if let Some(WaitFrame::MultiStr { at_line_start }) =
+                                self.frames.last_mut()
+                            {
+                                *at_line_start = true;
+                            }
+                            continue;
+                        }
+                        self.scanned_up_to = p;
+                        return WaitStep::DefiniteError;
+                    }
+                    p += 1;
+                    if let Some(WaitFrame::MultiStr { at_line_start }) = self.frames.last_mut() {
+                        *at_line_start = false;
+                    }
+                }
+                WaitFrame::SingleStr => {
+                    let c = b[p];
+                    if c == b'"' {
+                        p += 1;
+                        self.frames.pop();
+                        continue;
+                    }
+                    if c == b'\n' || c == b'\r' {
+                        self.scanned_up_to = p;
+                        return WaitStep::DefiniteError;
+                    }
+                    if c == b'\\' {
+                        if p + 1 >= b.len() || b[p + 1] == b'\n' || b[p + 1] == b'\r' {
+                            self.scanned_up_to = p;
+                            return WaitStep::DefiniteError;
+                        }
+                        p += 2;
+                        continue;
+                    }
+                    if c == b'$' && b.get(p + 1) == Some(&b'{') {
+                        p += 2;
+                        self.frames.push(WaitFrame::Expr { braces: 0 });
+                        continue;
+                    }
+                    p += 1;
+                }
+                WaitFrame::Expr { braces } => {
+                    let c = b[p];
+                    if c == b';' {
+                        p += 1;
+                        while p < b.len() && b[p] != b'\n' {
+                            p += 1;
+                        }
+                        continue;
+                    }
+                    if c == b'\\' {
+                        // 文字リテラル: `\u{...}` / 名前付き文字 / 単一文字
+                        // 閉じ `"""` が見つかるまで字句解析器は「未閉鎖」を優先するため、
+                        // ここでは `DefiniteError` にせず読み飛ばして待ち続ける。
+                        p += 1;
+                        if p >= b.len() || b[p] == b'\n' || b[p] == b'\r' {
+                            continue;
+                        }
+                        if b[p] == b'u' && b.get(p + 1) == Some(&b'{') {
+                            p += 2;
+                            while p < b.len() && b[p] != b'}' && b[p] != b'\n' {
+                                p += 1;
+                            }
+                            if b.get(p) == Some(&b'}') {
+                                p += 1;
+                            }
+                        } else if let Some(ch) = input[p..].chars().next() {
+                            p += ch.len_utf8();
+                        }
+                        continue;
+                    }
+                    if c == b'"' {
+                        if b.get(p + 1) == Some(&b'"') && b.get(p + 2) == Some(&b'"') {
+                            p += 3;
+                            if b.get(p) == Some(&b'\n') {
+                                p += 1;
+                            } else if b.get(p) == Some(&b'\r') && b.get(p + 1) == Some(&b'\n') {
+                                p += 2;
+                            } else {
+                                self.scanned_up_to = p;
+                                return WaitStep::DefiniteError;
+                            }
+                            self.frames.push(WaitFrame::MultiStr {
+                                at_line_start: true,
+                            });
+                            continue;
+                        }
+                        p += 1;
+                        self.frames.push(WaitFrame::SingleStr);
+                        continue;
+                    }
+                    if c == b'{' {
+                        p += 1;
+                        if let Some(WaitFrame::Expr { braces }) = self.frames.last_mut() {
+                            *braces = braces.saturating_add(1);
+                        }
+                        continue;
+                    }
+                    if c == b'}' {
+                        p += 1;
+                        if braces == 0 {
+                            self.frames.pop();
+                        } else if let Some(WaitFrame::Expr { braces }) = self.frames.last_mut() {
+                            *braces -= 1;
+                        }
+                        continue;
+                    }
+                    p += 1;
+                }
+            }
+        }
+
+        self.scanned_up_to = p;
+        if self.frames.is_empty() {
+            WaitStep::Closed
+        } else {
+            WaitStep::StillIncomplete
+        }
+    }
+}
+
+#[cfg(feature = "std-value")]
+impl Default for IncompleteScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "std-value")]
+impl IncompleteScanner {
+    /// 空の状態のスキャナを生成する。
+    pub fn new() -> Self {
+        Self {
+            pos: 0,
+            line: 1,
+            col: 1,
+            braces: Vec::new(),
+            delims: Vec::new(),
+            multiline_wait: None,
+        }
+    }
+
+    /// 状態を初期状態へ戻す（1 単位の入力が確定した後に呼ぶ）。
+    pub fn reset(&mut self) {
+        self.pos = 0;
+        self.line = 1;
+        self.col = 1;
+        self.braces.clear();
+        self.delims.clear();
+        self.multiline_wait = None;
+    }
+
+    /// 先頭から追記され続けるバッファ `input` の追記分だけを走査し、
+    /// 改行を追加すれば合法になり得る未完状態かを返す。
+    pub fn feed(&mut self, input: &str) -> bool {
+        if let Some(wait) = &mut self.multiline_wait {
+            match wait.advance(input) {
+                WaitStep::StillIncomplete => return true,
+                WaitStep::DefiniteError => return false,
+                WaitStep::Closed => {
+                    self.pos = wait.resume_pos;
+                    self.line = wait.resume_line;
+                    self.col = wait.resume_col;
+                    self.multiline_wait = None;
+                }
+            }
+        }
+
+        let mut lexer = Lexer::new(input);
+        lexer.pos = self.pos;
+        lexer.line = self.line;
+        lexer.col = self.col;
+
+        loop {
+            let before_pos = lexer.pos;
+            let before_line = lexer.line;
+            let before_col = lexer.col;
+            match lexer.next_token(&mut self.braces) {
+                Ok(tok) => match tok.kind {
+                    TokenKind::LParen => self.delims.push(b')'),
+                    TokenKind::LBracket => self.delims.push(b']'),
+                    TokenKind::LBrace => self.delims.push(b'}'),
+                    TokenKind::RParen => {
+                        if self.delims.pop() != Some(b')') {
+                            return false;
+                        }
+                    }
+                    TokenKind::RBracket => {
+                        if self.delims.pop() != Some(b']') {
+                            return false;
+                        }
+                    }
+                    TokenKind::RBrace => {
+                        if self.delims.pop() != Some(b'}') {
+                            return false;
+                        }
+                    }
+                    TokenKind::TemplateStart(_) => self.delims.push(b'}'),
+                    TokenKind::TemplateMid(_) => {}
+                    TokenKind::TemplateEnd(_) => {
+                        if self.delims.pop() != Some(b'}') {
+                            return false;
+                        }
+                    }
+                    TokenKind::Eof => {
+                        self.pos = lexer.pos;
+                        self.line = lexer.line;
+                        self.col = lexer.col;
+                        return !self.delims.is_empty();
+                    }
+                    _ => {}
+                },
+                Err(err) => {
+                    if err.message == "unterminated multiline string literal" {
+                        // `lexer.pos` は開始 `"""`＋必須改行の直後を指している。
+                        let mut wait =
+                            MultilineWait::new(before_pos, before_line, before_col, lexer.pos);
+                        return match wait.advance(input) {
+                            WaitStep::StillIncomplete => {
+                                self.multiline_wait = Some(wait);
+                                true
+                            }
+                            WaitStep::DefiniteError => false,
+                            WaitStep::Closed => false,
+                        };
+                    }
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+/// 1 回の呼び出しで入力文字列が未完状態かを判定する簡易関数。
+#[cfg(feature = "std-value")]
+pub fn is_incomplete_input(input: &str) -> bool {
+    IncompleteScanner::new().feed(input)
+}
+
+#[cfg(all(test, feature = "std-value"))]
+mod incomplete_scanner_tests {
+    use super::*;
+
+    /// 毎回入力全体を字句解析する参照実装。
+    fn reference_is_incomplete(input: &str) -> bool {
+        let mut lexer = Lexer::new(input);
+        let mut braces = Vec::new();
+        let mut delims: Vec<u8> = Vec::new();
+        loop {
+            match lexer.next_token(&mut braces) {
+                Ok(tok) => match tok.kind {
+                    TokenKind::LParen => delims.push(b')'),
+                    TokenKind::LBracket => delims.push(b']'),
+                    TokenKind::LBrace => delims.push(b'}'),
+                    TokenKind::RParen => {
+                        if delims.pop() != Some(b')') {
+                            return false;
+                        }
+                    }
+                    TokenKind::RBracket => {
+                        if delims.pop() != Some(b']') {
+                            return false;
+                        }
+                    }
+                    TokenKind::RBrace => {
+                        if delims.pop() != Some(b'}') {
+                            return false;
+                        }
+                    }
+                    TokenKind::TemplateStart(_) => delims.push(b'}'),
+                    TokenKind::TemplateMid(_) => {}
+                    TokenKind::TemplateEnd(_) => {
+                        if delims.pop() != Some(b'}') {
+                            return false;
+                        }
+                    }
+                    TokenKind::Eof => return !delims.is_empty(),
+                    _ => {}
+                },
+                Err(err) => return err.message == "unterminated multiline string literal",
+            }
+        }
+    }
+
+    #[test]
+    fn incremental_scanner_matches_full_relex_across_random_inputs() {
+        let fragments = [
+            "(",
+            ")",
+            "[",
+            "]",
+            "{",
+            "}",
+            "\"\"\"",
+            "  \"\"\"",
+            "ab\"\"\"",
+            "a\\\"\"\"",
+            "\\",
+            "\\\\",
+            "${(+ 1",
+            "${(+ 1 \\",
+            "${(+ 1 \\u{41",
+            "${1}\\",
+            "${\"a\"",
+            "\"a",
+            "\"}\"",
+            "\"${\"",
+            "\"\\\"}\"",
+            "; } \" \"\"\"",
+            "\\(",
+            "\\;",
+            "\\}",
+            "\\u{41}",
+            "1)",
+            "2)}",
+            "}",
+            "(+ 40 2)",
+            "abc",
+        ];
+
+        // 決定的な xorshift64 で 2000 件の複数行入力を生成し、各行追加ごとに参照実装と突き合わせる
+        let mut state: u64 = 0x5eed_cafe_1234_5678;
+        let mut next_u64 = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+
+        for case in 0..2000 {
+            let line_count = 1 + (next_u64() as usize % 8);
+            let mut buf = String::new();
+            let mut scanner = IncompleteScanner::new();
+            for step in 0..line_count {
+                let frag = fragments[next_u64() as usize % fragments.len()];
+                buf.push_str(frag);
+                buf.push('\n');
+                let actual = scanner.feed(&buf);
+                let expected = reference_is_incomplete(&buf);
+                assert_eq!(
+                    actual, expected,
+                    "mismatch at case {case}, step {step}, input={buf:?}"
+                );
+                if !actual {
+                    buf.clear();
+                    scanner.reset();
+                }
+            }
+        }
+    }
+}
+
 #[cfg(feature = "std-value")]
 pub fn tokenize(input: &str) -> Result<Vec<Token>, Error> {
     let mut tokens = Vec::new();

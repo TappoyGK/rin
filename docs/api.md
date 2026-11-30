@@ -70,6 +70,9 @@ impl<'a> Builder<'a> {
     pub fn set_args_ref(&mut self, args: &[&str]) -> Result<(), ErrorRef<'_>>
     pub fn output(&self) -> &str
     pub fn set_output_sink(&mut self, sink: Option<&'a mut dyn OutputSink>)
+    pub fn has_loaded_module(&self, name: &str) -> bool
+    pub fn format_last_result(&mut self, sink: &mut dyn OutputSink) -> Result<(), ErrorRef<'_>>
+    pub fn format_last_err(&mut self, sink: &mut dyn OutputSink) -> Result<bool, ErrorRef<'_>>
     pub fn into_machine(self) -> Machine<'a>
 
     // std-value フィーチャ有効時（所有型 Value / Error / String を使用）
@@ -119,6 +122,8 @@ impl<'a> Machine<'a> {
 - `set_math_fma` / `math_fma`：純粋組み込みモジュール `rin:math` の関数（`sin`・`cos`）の FMA 使用方針（`MathFma::Strict` / `MathFma::Fused`、既定は `Strict`）を設定・取得する。
 - `set_stdin` / `set_stdin_ref`・`set_args` / `set_args_ref`：`rin:io` の `stdin`・`args` が返す標準入力テキストとコマンドライン引数リストをオブジェクト領域（`ObjHeap`）へ設定する（凍結前・凍結後のどちらでも呼び出せ、`freeze()` をまたいで引き継がれる）。メモリ上限超過（`TooMuchMemory`）で失敗した場合は直前の設定を保持する。
 - `output` / `take_output`・`set_output_sink`：直近の最外側評価（`eval` / `eval_with` / `call` / `call_in` / `load_module` / `load_modules`）で書き込まれた出力を取得し、または出力先シンク（`OutputSink`）を設定・解除する。`take_output` は出力文字列を取り出して内部バッファを空にする。`set_output_sink(Some(sink))` を設定すると以降の出力は内部バッファへ溜めず `sink.write_output(bytes)` へ有効な UTF-8 チャンク単位で同期的に流し込む（`None` でバッファモードへ戻す）。渡される `bytes` はコールバック呼び出し中のみ有効であり、分割単位は行や `print` 呼び出しと一致するとは限らない。コールバック内から同じ `Builder` / `Machine` への再入や設定変更を行ってはならない。詳細は言語仕様の `[io.buffer]` を参照。
+- `has_loaded_module`・`format_last_result`・`format_last_err`：`has_loaded_module(name)` は指定パスのモジュールが登録済みかを返す。`format_last_result(sink)` は直前の `eval_ref` の結果を、直前評価で残った `steps` と通常の作業領域上限内で `[value.display]` 形式として `sink` へストリーミング書き出しする。`format_last_err(sink)` は直前の `eval_ref` の結果が `err(v)` であれば `v` を同じ残余上限内で `[io.format]` 形式として `sink` へ書き出して `Ok(true)` を返し、`err(...)` でなければ何も書かず `Ok(false)` を返す（いずれも環境の束縛・モジュール状態は変更しない）。
+- `IncompleteScanner`・`is_incomplete_input(source: &str) -> bool`（`std-value` フィーチャ）：REPL 向けに、入力が閉じられていない括弧・複数行文字列・テンプレート埋め込みの途中で EOF に達しているか（改行を追加すれば合法になり得る未完状態か）を字句規則に従って判定する。`IncompleteScanner` は行をまたいで走査位置と括弧・テンプレート状態を保持し、`feed(&buffer)` により追記分のみを走査して O(入力長) で判定する（1 単位の入力確定後は `reset()` で初期化する）。
 - `live_bytes`：現在オブジェクト領域上で生存している論理使用バイト数を返す。
 
 ### 1.2.1 ゼロヒープ・ホスト境界 API（`Val` / `ValueRef` / `ErrorRef`）
