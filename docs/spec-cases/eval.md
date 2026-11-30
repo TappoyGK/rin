@@ -817,3 +817,91 @@ game.HitResult
 | 上限 | 結果 | 値 |
 |---|---|---|
 | 既定 | 実行時エラー | `—` |
+
+
+### eval-040 rin:text の文字列操作と単独 as *
+
+主根拠：`[fn.text]`
+
+**入力：**
+
+```rin
+(import rin:text as *)
+(tuple
+  (concat "a" "" "bc")
+  (join (split ",a,," ",") "-")
+  (split "aaa" "aa")
+  (trim " \t\n\rhello \u{c}")
+  (tuple (includes "abc" "b") (starts_with "abc" "a") (ends_with "abc" "c"))
+  (tuple (ascii_upper "aBcあ") (ascii_lower "aBcあ")))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `(tuple "abc" "-a--" ["" "a"] "hello" (tuple true true true) (tuple "ABCあ" "abcあ"))` |
+
+### eval-041 rin:text の空区切り split は実行時エラー
+
+主根拠：`[fn.text]`
+
+期待規則：`[fn.text]`
+
+**入力：**
+
+```rin
+(import rin:text)
+(text.split "abc" "")
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 実行時エラー | `—` |
+
+### eval-042 rin:text の parse_i64・parse_f64 の受理と拒否
+
+主根拠：`[fn.text]`
+
+**入力：**
+
+```rin
+(import rin:text)
+(tuple
+  (text.parse_i64 "-9_223_372_036_854_775_808")
+  (text.parse_i64 "9223372036854775808")
+  (text.parse_i64 "+1")
+  (text.parse_f64 "1_0.5_0e+1_0")
+  (text.parse_f64 "1e3")
+  (text.parse_f64 "1.0e400"))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `(tuple some(-9223372036854775808) none none some(105000000000.0) none none)` |
+
+### eval-043 core の to_text はテンプレートと同じ 6 型を変換する
+
+主根拠：`[fn.convert]`
+
+**入力：**
+
+```rin
+(tuple
+  (to_text 42)
+  (to_text -0.0)
+  (to_text true)
+  (to_text \a)
+  (to_text "hi")
+  (to_text 'foo))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `(tuple "42" "-0.0" "true" "a" "hi" "foo")` |

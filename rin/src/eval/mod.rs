@@ -29,9 +29,10 @@ use crate::math::MathFma;
 use crate::mem::{AllocCore, RawMap, RawStr, RawVec, WorkArena, fnv1a_bytes};
 use crate::parser::{parse_program_work, parse_type_expr_work};
 use crate::permissions::{
-    Config, Permission, Permissions, RIN_MATH_EXPORT_NAMES, RIN_TEST_EXPORT_NAMES, RinMathExport,
-    builtin_module_permission, is_pure_builtin_module, is_test_builtin_module,
-    lookup_rin_core_export, lookup_rin_math_export, lookup_rin_test_export,
+    Config, Permission, Permissions, RIN_MATH_EXPORT_NAMES, RIN_TEST_EXPORT_NAMES,
+    RIN_TEXT_EXPORT_NAMES, RinMathExport, builtin_module_permission, is_pure_builtin_module,
+    is_test_builtin_module, lookup_rin_core_export, lookup_rin_math_export, lookup_rin_test_export,
+    lookup_rin_text_export,
 };
 use crate::pool::{Obj, Pool, RVal};
 use crate::typecheck::{
@@ -248,6 +249,7 @@ impl ModuleTable {
     ) -> impl Iterator<Item = &str> {
         let pending_core = self.get_val("rin:core").is_none().then_some("rin:core");
         let pending_math = self.get_val("rin:math").is_none().then_some("rin:math");
+        let pending_text = self.get_val("rin:text").is_none().then_some("rin:text");
         let pending_io = (permissions.is_enabled(Permission::Io)
             && self.get_val(Permission::Io.module_path()).is_none())
         .then_some(Permission::Io.module_path());
@@ -255,6 +257,7 @@ impl ModuleTable {
         self.loaded_names()
             .chain(pending_core)
             .chain(pending_math)
+            .chain(pending_text)
             .chain(pending_io)
             .chain(pending_test)
     }

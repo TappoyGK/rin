@@ -58,6 +58,7 @@ pub(crate) enum BuiltinId {
     ArrayToList,
     IdentToText,
     TextToIdent,
+    ToText,
     // ここから下は組み込みモジュール（`rin:math` 等）専用の組み込み関数 ID（`core` 大域表には置かない）。
     Sin,
     Cos,
@@ -67,10 +68,24 @@ pub(crate) enum BuiltinId {
     // テスト環境専用組み込みモジュール（`rin:test`）の組み込み関数 ID。
     TestAssert,
     TestAssertEq,
+    // 純粋組み込みモジュール（`rin:text`）の組み込み関数 ID。
+    TextConcat,
+    TextJoin,
+    TextSplit,
+    TextTrim,
+    TextTrimStart,
+    TextTrimEnd,
+    TextIncludes,
+    TextStartsWith,
+    TextEndsWith,
+    TextAsciiUpper,
+    TextAsciiLower,
+    TextParseI64,
+    TextParseF64,
 }
 
 /// `core`（`import` 不要の基本語彙）に属する組み込み関数の個数。
-pub(crate) const CORE_BUILTIN_COUNT: usize = BuiltinId::TextToIdent as usize + 1;
+pub(crate) const CORE_BUILTIN_COUNT: usize = BuiltinId::ToText as usize + 1;
 
 impl BuiltinId {
     pub const ALL: &[Self] = &[
@@ -124,6 +139,7 @@ impl BuiltinId {
         Self::ArrayToList,
         Self::IdentToText,
         Self::TextToIdent,
+        Self::ToText,
         Self::Sin,
         Self::Cos,
         Self::Sqrt,
@@ -131,6 +147,19 @@ impl BuiltinId {
         Self::Ceil,
         Self::TestAssert,
         Self::TestAssertEq,
+        Self::TextConcat,
+        Self::TextJoin,
+        Self::TextSplit,
+        Self::TextTrim,
+        Self::TextTrimStart,
+        Self::TextTrimEnd,
+        Self::TextIncludes,
+        Self::TextStartsWith,
+        Self::TextEndsWith,
+        Self::TextAsciiUpper,
+        Self::TextAsciiLower,
+        Self::TextParseI64,
+        Self::TextParseF64,
     ];
 
     /// `core` に属する組み込み関数一覧（先頭 `CORE_BUILTIN_COUNT` 個）。
@@ -193,13 +222,27 @@ impl BuiltinId {
             Self::ArrayToList => "array->list",
             Self::IdentToText => "ident->text",
             Self::TextToIdent => "text->ident",
+            Self::ToText => "to_text",
             Self::TestAssert => "assert",
             Self::TestAssertEq => "assert_eq",
+            Self::TextConcat => "concat",
+            Self::TextJoin => "join",
+            Self::TextSplit => "split",
+            Self::TextTrim => "trim",
+            Self::TextTrimStart => "trim_start",
+            Self::TextTrimEnd => "trim_end",
+            Self::TextIncludes => "includes",
+            Self::TextStartsWith => "starts_with",
+            Self::TextEndsWith => "ends_with",
+            Self::TextAsciiUpper => "ascii_upper",
+            Self::TextAsciiLower => "ascii_lower",
+            Self::TextParseI64 => "parse_i64",
+            Self::TextParseF64 => "parse_f64",
         }
     }
 }
 
-/// `core` 静的シンボル（組み込み関数 50 個）の総数。`Builder::new` でメモリを確保しないために固定 ID を割り当てる。
+/// `core` 静的シンボル（組み込み関数 51 個）の総数。`Builder::new` でメモリを確保しないために固定 ID を割り当てる。
 pub(crate) const STATIC_SYM_COUNT: u32 = CORE_BUILTIN_COUNT as u32;
 
 pub(crate) fn static_sym_id(name: &str) -> Option<u32> {
@@ -254,6 +297,7 @@ pub(crate) fn static_sym_id(name: &str) -> Option<u32> {
         "array->list" => Some(BuiltinId::ArrayToList as u32),
         "ident->text" => Some(BuiltinId::IdentToText as u32),
         "text->ident" => Some(BuiltinId::TextToIdent as u32),
+        "to_text" => Some(BuiltinId::ToText as u32),
         _ => None,
     }
 }

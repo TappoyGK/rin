@@ -781,6 +781,173 @@ impl<'a> TypeChecker<'_, 'a> {
                 self.wpool
                     .alloc_node(self.work, self.core, WorkTypeNode::List(elem), span)
             }
+
+            // ── 基本型の文字列化 (`fn.convert`) ─────────────────────
+            BuiltinId::ToText => {
+                if args.len() != 1 {
+                    return Err(self.type_err("fn.convert", span, "'to_text' takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], None)?;
+                if !self.wpool.is_basic6(t0, self.core, args[0].span)? {
+                    return Err(self.type_err(
+                        "fn.convert",
+                        args[0].span,
+                        "'to_text' expects i64, f64, bool, char, text, or ident",
+                    ));
+                }
+                Ok(WTY_TEXT)
+            }
+
+            // ── 文字列操作・数値変換 (`fn.text`) ────────────────────
+            BuiltinId::TextConcat => {
+                for arg in args {
+                    let ta = self.check_expr(arg, Some(WTY_TEXT))?;
+                    self.wpool.unify(
+                        ta, WTY_TEXT, self.env, self.work, self.core, arg.span, "fn.text",
+                    )?;
+                }
+                Ok(WTY_TEXT)
+            }
+            BuiltinId::TextJoin => {
+                if args.len() != 2 {
+                    return Err(self.type_err("fn.text", span, "'join' takes 2 arguments"));
+                }
+                let list_text = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::List(WTY_TEXT),
+                    span,
+                )?;
+                let t0 = self.check_expr(&args[0], Some(list_text))?;
+                let elem = self.expect_list_elem(t0, args[0].span, "fn.text")?;
+                self.wpool.unify(
+                    elem,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "fn.text",
+                )?;
+                let t1 = self.check_expr(&args[1], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t1,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[1].span,
+                    "fn.text",
+                )?;
+                Ok(WTY_TEXT)
+            }
+            BuiltinId::TextSplit => {
+                if args.len() != 2 {
+                    return Err(self.type_err("fn.text", span, "'split' takes 2 arguments"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "fn.text",
+                )?;
+                let t1 = self.check_expr(&args[1], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t1,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[1].span,
+                    "fn.text",
+                )?;
+                self.wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::List(WTY_TEXT), span)
+            }
+            BuiltinId::TextTrim
+            | BuiltinId::TextTrimStart
+            | BuiltinId::TextTrimEnd
+            | BuiltinId::TextAsciiUpper
+            | BuiltinId::TextAsciiLower => {
+                if args.len() != 1 {
+                    return Err(self.type_err("fn.text", span, "function takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "fn.text",
+                )?;
+                Ok(WTY_TEXT)
+            }
+            BuiltinId::TextIncludes | BuiltinId::TextStartsWith | BuiltinId::TextEndsWith => {
+                if args.len() != 2 {
+                    return Err(self.type_err("fn.text", span, "function takes 2 arguments"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "fn.text",
+                )?;
+                let t1 = self.check_expr(&args[1], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t1,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[1].span,
+                    "fn.text",
+                )?;
+                Ok(WTY_BOOL)
+            }
+            BuiltinId::TextParseI64 => {
+                if args.len() != 1 {
+                    return Err(self.type_err("fn.text", span, "'parse_i64' takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "fn.text",
+                )?;
+                self.wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::Option(WTY_I64), span)
+            }
+            BuiltinId::TextParseF64 => {
+                if args.len() != 1 {
+                    return Err(self.type_err("fn.text", span, "'parse_f64' takes 1 argument"));
+                }
+                let t0 = self.check_expr(&args[0], Some(WTY_TEXT))?;
+                self.wpool.unify(
+                    t0,
+                    WTY_TEXT,
+                    self.env,
+                    self.work,
+                    self.core,
+                    args[0].span,
+                    "fn.text",
+                )?;
+                self.wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::Option(WTY_F64), span)
+            }
         }
     }
 

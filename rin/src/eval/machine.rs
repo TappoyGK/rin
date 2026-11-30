@@ -210,6 +210,9 @@ impl<'a> EnvState<'a> {
         if path == "rin:math" {
             return self.register_rin_math();
         }
+        if path == "rin:text" {
+            return self.register_rin_text();
+        }
         if path == "rin:test" && self.test_env {
             return self.register_rin_test();
         }
@@ -234,6 +237,76 @@ impl<'a> EnvState<'a> {
             if crate::lexer::is_builtin_module_path(path) {
                 self.ensure_builtin_module(path)?;
             }
+        }
+        Ok(())
+    }
+
+    fn register_rin_text(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:text";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 13] = [("", RVal::Void); 13];
+        for (idx, &ename) in RIN_TEXT_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let bid = lookup_rin_text_export(ename).expect("rin:text export");
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
+        let mod_name_raw = RawStr::from_static(name);
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            ModuleTypeEnv {
+                name: mod_name_raw,
+                exports_vals,
+                exports_types: RawMap::new(),
+                export_val_names,
+                export_type_names: RawVec::new(),
+            },
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
         }
         Ok(())
     }

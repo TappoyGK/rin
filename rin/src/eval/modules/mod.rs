@@ -239,6 +239,19 @@ impl EnvState<'_> {
                     }
                 };
             }
+            if mod_name == "rin:text" {
+                let Some(bid) = lookup_rin_text_export(fn_name) else {
+                    let out = self.pool.core.error.begin_msg(
+                        "expr.module",
+                        ErrorKind::Runtime,
+                        Span::default(),
+                    );
+                    let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
+                    write_available(out, "exports", RIN_TEXT_EXPORT_NAMES.into_iter());
+                    return Err(self.pool.core.error.to_owned_error());
+                };
+                return self.call_rval(RVal::Builtin(bid), None, args, frozen);
+            }
             if is_test_builtin_module(mod_name) {
                 if !self.test_env {
                     let out = self.pool.core.error.begin_msg(
