@@ -131,6 +131,111 @@ impl<'a> TypeChecker<'_, 'a> {
                 self.wpool
                     .unify(ret, opt, self.env, self.work, self.core, span, rule)
             }
+            BuiltinId::ToText => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'to_text' expects 1 argument"));
+                };
+                if !self.wpool.is_basic6(*p0, self.core, span)? {
+                    return Err(self.type_err(
+                        rule,
+                        span,
+                        "'to_text' expects i64, f64, bool, char, text, or ident",
+                    ));
+                }
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextConcat => {
+                for &p in ps {
+                    self.wpool
+                        .unify(p, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                }
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextJoin => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'join' expects 2 arguments"));
+                };
+                let elem = self.expect_list_elem(*p0, span, rule)?;
+                self.wpool
+                    .unify(elem, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(*p1, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextSplit => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'split' expects 2 arguments"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(*p1, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let lst = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::List(WTY_TEXT),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, lst, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextTrim
+            | BuiltinId::TextTrimStart
+            | BuiltinId::TextTrimEnd
+            | BuiltinId::TextAsciiUpper
+            | BuiltinId::TextAsciiLower => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "text function expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextIncludes | BuiltinId::TextStartsWith | BuiltinId::TextEndsWith => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "text function expects 2 arguments"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(*p1, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_BOOL, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextParseI64 => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'parse_i64' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let opt = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::Option(WTY_I64),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, opt, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextParseF64 => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'parse_f64' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let opt = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::Option(WTY_F64),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, opt, self.env, self.work, self.core, span, rule)
+            }
             BuiltinId::Len => {
                 let [p0] = ps else {
                     return Err(self.type_err(rule, span, "'len' expects 1 argument"));

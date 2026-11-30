@@ -593,6 +593,8 @@ impl<'a, 'p> Compiler<'a, 'p> {
         let (target_path, export) =
             if let Some(exp) = crate::permissions::lookup_rin_math_export(field) {
                 ("rin:math", exp)
+            } else if let Some(bid) = crate::permissions::lookup_rin_text_export(field) {
+                ("rin:text", crate::permissions::RinMathExport::Fn(bid))
             } else if let Some(bid) = crate::permissions::lookup_rin_test_export(field) {
                 ("rin:test", crate::permissions::RinMathExport::Fn(bid))
             } else {

@@ -2,6 +2,7 @@
 
 pub(super) mod callbacks;
 mod collections;
+mod text;
 
 use crate::bytecode::BuiltinId;
 use crate::error::{ErrRecorded, Span};
@@ -254,6 +255,20 @@ impl Runner<'_, '_> {
                 let some_id = self.pool.alloc_obj(Obj::Some(RVal::Obj(ident_id)), span)?;
                 Ok(RVal::Obj(some_id))
             }
+            BuiltinId::ToText
+            | BuiltinId::TextConcat
+            | BuiltinId::TextJoin
+            | BuiltinId::TextSplit
+            | BuiltinId::TextTrim
+            | BuiltinId::TextTrimStart
+            | BuiltinId::TextTrimEnd
+            | BuiltinId::TextIncludes
+            | BuiltinId::TextStartsWith
+            | BuiltinId::TextEndsWith
+            | BuiltinId::TextAsciiUpper
+            | BuiltinId::TextAsciiLower
+            | BuiltinId::TextParseI64
+            | BuiltinId::TextParseF64 => self.eval_text_builtin(b, args, span),
             BuiltinId::Find
             | BuiltinId::Any
             | BuiltinId::All

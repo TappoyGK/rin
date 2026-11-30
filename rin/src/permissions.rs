@@ -104,7 +104,7 @@ pub(crate) fn builtin_module_permission(path: &str) -> Option<Permission> {
 /// 権限不要で常時利用できる純粋組み込みモジュールかどうかを返す。
 #[inline]
 pub(crate) fn is_pure_builtin_module(path: &str) -> bool {
-    matches!(path, "rin:core" | "rin:math")
+    matches!(path, "rin:core" | "rin:math" | "rin:text")
 }
 
 /// テスト実行環境専用の組み込みモジュールかどうかを返す。
@@ -158,6 +158,45 @@ pub(crate) fn lookup_rin_math_export(name: &str) -> Option<RinMathExport> {
         "pi" => Some(RinMathExport::ConstF64(std::f64::consts::PI)),
         "sin" => Some(RinMathExport::Fn(BuiltinId::Sin)),
         "sqrt" => Some(RinMathExport::Fn(BuiltinId::Sqrt)),
+        _ => None,
+    }
+}
+
+/// `rin:text` の公開シンボル名一覧（ASCII 辞書順）。
+pub(crate) const RIN_TEXT_EXPORT_NAMES: [&str; 13] = [
+    "ascii_lower",
+    "ascii_upper",
+    "concat",
+    "ends_with",
+    "includes",
+    "join",
+    "parse_f64",
+    "parse_i64",
+    "split",
+    "starts_with",
+    "trim",
+    "trim_end",
+    "trim_start",
+];
+
+/// `rin:text` の公開シンボルを名前で検索する。
+#[inline]
+pub(crate) fn lookup_rin_text_export(name: &str) -> Option<crate::bytecode::BuiltinId> {
+    use crate::bytecode::BuiltinId;
+    match name {
+        "ascii_lower" => Some(BuiltinId::TextAsciiLower),
+        "ascii_upper" => Some(BuiltinId::TextAsciiUpper),
+        "concat" => Some(BuiltinId::TextConcat),
+        "ends_with" => Some(BuiltinId::TextEndsWith),
+        "includes" => Some(BuiltinId::TextIncludes),
+        "join" => Some(BuiltinId::TextJoin),
+        "parse_f64" => Some(BuiltinId::TextParseF64),
+        "parse_i64" => Some(BuiltinId::TextParseI64),
+        "split" => Some(BuiltinId::TextSplit),
+        "starts_with" => Some(BuiltinId::TextStartsWith),
+        "trim" => Some(BuiltinId::TextTrim),
+        "trim_end" => Some(BuiltinId::TextTrimEnd),
+        "trim_start" => Some(BuiltinId::TextTrimStart),
         _ => None,
     }
 }

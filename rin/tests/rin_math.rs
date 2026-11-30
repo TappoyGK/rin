@@ -233,8 +233,8 @@ fn core_vs_rin_math_boundary_and_user_definitions() {
     b.release_val(v);
     assert_eq!(b.eval_ref("cos").unwrap().as_int(), Some(99));
 
-    // 未実装の rin:text / rin:dict / rin:bit は未知の組み込みモジュールとして [expr.module]
-    for path in ["rin:text", "rin:dict", "rin:bit"] {
+    // 未実装の rin:dict / rin:bit は未知の組み込みモジュールとして [expr.module]
+    for path in ["rin:dict", "rin:bit"] {
         let src = format!("(import {path}) 0");
         let err = b.eval_ref(&src).unwrap_err();
         assert_eq!(err.rule(), "expr.module", "path: {path}, err: {err}");

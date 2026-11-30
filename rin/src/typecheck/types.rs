@@ -693,6 +693,10 @@ impl TypeEnv {
             .lookup_module("rin:math")
             .is_none()
             .then_some("rin:math");
+        let pending_text = self
+            .lookup_module("rin:text")
+            .is_none()
+            .then_some("rin:text");
         let pending_io = (self
             .permissions
             .is_enabled(crate::permissions::Permission::Io)
@@ -703,6 +707,7 @@ impl TypeEnv {
         self.iter_module_names()
             .chain(pending_core)
             .chain(pending_math)
+            .chain(pending_text)
             .chain(pending_io)
             .chain(pending_test)
     }
