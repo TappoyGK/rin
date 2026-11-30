@@ -396,6 +396,7 @@ pub(super) struct EnvState<'a> {
     modules: ModuleTable,
     type_env: TypeEnv,
     last_result: RVal,
+    last_steps_left: usize,
     pub(super) io: IoState<'a>,
     #[cfg(feature = "std-value")]
     test_failures: Option<crate::test::TestFailureLog>,

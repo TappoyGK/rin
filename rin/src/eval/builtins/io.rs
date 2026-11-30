@@ -108,8 +108,14 @@ impl Runner<'_, '_> {
         self.emit_io_chunk("\"", span)
     }
 
-    /// 1 個の `RVal` を `[io.format]` に従って反復走査しながらストリーミング出力する。
-    fn stream_format_rval(&mut self, root: RVal, span: Span) -> Result<(), ErrRecorded> {
+    /// 1 個の `RVal` を反復走査しながらストリーミング出力する。
+    /// `top_level == true` のときは `[io.format]`、`false` のときは `[value.display]` を用いる。
+    pub(in crate::eval) fn stream_format_rval_mode(
+        &mut self,
+        root: RVal,
+        span: Span,
+        top_level: bool,
+    ) -> Result<(), ErrRecorded> {
         let mark = self.pool.work.mark(&self.pool.core);
         let mut stack: RawVec<PrintFrame> = RawVec::new();
         if stack
@@ -118,7 +124,7 @@ impl Runner<'_, '_> {
                 &mut self.pool.core,
                 PrintFrame::Val {
                     val: root,
-                    top_level: true,
+                    top_level,
                 },
             )
             .is_none()
@@ -586,6 +592,11 @@ impl Runner<'_, '_> {
 
         self.pool.work.rewind(&mut self.pool.core, mark);
         res
+    }
+
+    /// 1 個の `RVal` を `[io.format]` に従って反復走査しながらストリーミング出力する。
+    fn stream_format_rval(&mut self, root: RVal, span: Span) -> Result<(), ErrRecorded> {
+        self.stream_format_rval_mode(root, span, true)
     }
 
     fn eval_io_print(

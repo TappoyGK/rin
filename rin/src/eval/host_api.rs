@@ -358,10 +358,12 @@ impl EnvState<'_> {
                 false,
             )?;
             self.reserve_global_sigs_for_exprs(exprs.as_slice())?;
-            let val = {
+            let (val, steps_left) = {
                 let mut runner = self.runner(None, false);
-                runner.run_top_chunk(&chunk)?
+                let v = runner.run_top_chunk(&chunk)?;
+                (v, runner.steps_left)
             };
+            self.last_steps_left = steps_left;
             self.populate_global_sigs_for_exprs(exprs.as_slice());
             Ok::<_, ErrRecorded>(val)
         })();
@@ -375,6 +377,50 @@ impl EnvState<'_> {
                 self.type_env.rollback(type_snap);
                 Err(self.pool.core.error.as_ref())
             }
+        }
+    }
+
+    pub(super) fn format_last_result_with_budget(
+        &mut self,
+        unwrap_err: bool,
+        top_level: bool,
+        sink: &mut dyn OutputSink,
+    ) -> Result<bool, ErrorRef<'_>> {
+        let target = if unwrap_err {
+            match self.last_result {
+                RVal::Obj(id) => match *self.pool.get(id) {
+                    Obj::Err(inner) => inner,
+                    _ => return Ok(false),
+                },
+                _ => return Ok(false),
+            }
+        } else {
+            self.last_result
+        };
+        let saved_sink = self.io.sink.take();
+        let saved_capture = self.io.capture_depth;
+        // SAFETY: `temp_sink` はこの関数内で `self.io.sink` を元の値へ復元するまでのみ有効。
+        let temp_sink =
+            unsafe { std::mem::transmute::<&mut dyn OutputSink, &mut dyn OutputSink>(sink) };
+        self.io.sink = Some(OutputTarget::Rust(temp_sink));
+        self.io.capture_depth = 0;
+
+        let mark = self.pool.work.mark(&self.pool.core);
+        let budget = self.last_steps_left;
+        let (res, steps_left) = {
+            let mut runner = self.runner(None, false);
+            runner.steps_left = budget;
+            let r = runner.stream_format_rval_mode(target, Span::default(), top_level);
+            (r, runner.steps_left)
+        };
+        self.last_steps_left = steps_left;
+        self.pool.work.rewind(&mut self.pool.core, mark);
+        self.io.sink = saved_sink;
+        self.io.capture_depth = saved_capture;
+
+        match res {
+            Ok(()) => Ok(true),
+            Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
 
@@ -1382,6 +1428,34 @@ macro_rules! impl_io_api {
             pub fn set_output_sink(&mut self, sink: Option<&'a mut dyn OutputSink>) {
                 self.inner.io.reset_output(&mut self.inner.pool);
                 self.inner.io.sink = sink.map(OutputTarget::Rust);
+            }
+
+            /// 指定した完全パスのモジュールがすでに登録済みかを返す。
+            pub fn has_loaded_module(&self, name: &str) -> bool {
+                self.inner.modules.get_val(name).is_some()
+            }
+
+            /// 直前の `eval_ref` の結果を、直前評価の残余 `steps` と通常の作業領域上限内で
+            /// `[value.display]` 形式として `sink` へストリーミング出力する。
+            ///
+            /// 表示に失敗した場合も環境の束縛やモジュール状態は変更しない。
+            pub fn format_last_result(
+                &mut self,
+                sink: &mut dyn OutputSink,
+            ) -> Result<(), ErrorRef<'_>> {
+                self.inner
+                    .format_last_result_with_budget(false, false, sink)
+                    .map(|_| ())
+            }
+
+            /// 直前の `eval_ref` の結果が `err(v)` であれば、`v` を直前評価の残余 `steps` と
+            /// 通常の作業領域上限内で `[io.format]` 形式として `sink` へストリーミング出力し `Ok(true)` を返す。
+            /// `err(...)` でなければ何も出力せず `Ok(false)` を返す。
+            pub fn format_last_err(
+                &mut self,
+                sink: &mut dyn OutputSink,
+            ) -> Result<bool, ErrorRef<'_>> {
+                self.inner.format_last_result_with_budget(true, true, sink)
             }
 
             /// C FFI 用に逆順イテレータから `args` をゼロヒープで設定する。

@@ -2,6 +2,9 @@ mod arguments;
 mod format;
 mod help;
 mod json;
+mod modules;
+mod repl;
+mod run;
 
 use arguments::{Action, Command, Format};
 use json::{Json, array, object, optional, string};
@@ -20,6 +23,8 @@ fn main() -> ExitCode {
             println!(
                 "{}",
                 match command {
+                    Some(Command::Run) => help::RUN_USAGE,
+                    Some(Command::Repl) => help::REPL_USAGE,
                     Some(Command::Test) => help::TEST_USAGE,
                     Some(Command::Fmt) => help::FMT_USAGE,
                     None => help::USAGE,
@@ -31,6 +36,8 @@ fn main() -> ExitCode {
             println!("rin {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        Ok(Action::Run(options)) => return run::execute(&options),
+        Ok(Action::Repl(options)) => return repl::execute(&options),
         Ok(Action::Execute(options)) => options,
         Ok(Action::Format(options)) => {
             return match format::run(&options) {

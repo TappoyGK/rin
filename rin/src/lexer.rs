@@ -52,6 +52,54 @@ pub struct Token {
     pub attached: bool,
 }
 
+/// 対話環境（REPL）向けに、入力が改行を追加すれば合法になり得る未完状態かを字句規則で判定する。
+///
+/// 閉じられていない括弧 `(`・`[`・`{`、複数行文字列リテラル `"""..."""`、または
+/// テンプレート埋め込み `${...}` の途中で EOF に達した場合に `true` を返す。
+/// 通常文字列 `"..."` の行末未閉鎖や括弧不一致など確定したエラーは `false` を返す。
+#[cfg(feature = "std-value")]
+pub fn is_incomplete_input(input: &str) -> bool {
+    let mut lexer = Lexer::new(input);
+    let mut braces = Vec::new();
+    let mut delims: Vec<u8> = Vec::new();
+    loop {
+        match lexer.next_token(&mut braces) {
+            Ok(tok) => match tok.kind {
+                TokenKind::LParen => delims.push(b')'),
+                TokenKind::LBracket => delims.push(b']'),
+                TokenKind::LBrace => delims.push(b'}'),
+                TokenKind::RParen => {
+                    if delims.pop() != Some(b')') {
+                        return false;
+                    }
+                }
+                TokenKind::RBracket => {
+                    if delims.pop() != Some(b']') {
+                        return false;
+                    }
+                }
+                TokenKind::RBrace => {
+                    if delims.pop() != Some(b'}') {
+                        return false;
+                    }
+                }
+                TokenKind::TemplateStart(_) => delims.push(b'}'),
+                TokenKind::TemplateMid(_) => {}
+                TokenKind::TemplateEnd(_) => {
+                    if delims.pop() != Some(b'}') {
+                        return false;
+                    }
+                }
+                TokenKind::Eof => return !delims.is_empty(),
+                _ => {}
+            },
+            Err(err) => {
+                return err.message == "unterminated multiline string literal";
+            }
+        }
+    }
+}
+
 #[cfg(feature = "std-value")]
 pub fn tokenize(input: &str) -> Result<Vec<Token>, Error> {
     let mut tokens = Vec::new();

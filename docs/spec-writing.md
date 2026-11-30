@@ -17,6 +17,7 @@ Rin では [言語仕様](spec.md) の `[eval.cost-resources]` に従い、ス�
 | 文法・型・値・評価規則・資源制限・決定性 | [言語仕様](spec.md) |
 | 値検証用スキーマ言語の文法と規則 | [スキーマ仕様](schema.md) |
 | Rust API および C FFI API・所有権・エラー記録 | [API 仕様](api.md) |
+| 共通 CLI 規則・`rin run`・`rin repl` | [CLI 仕様](cli.md) |
 | 整形規則・CLI・AST 保存 | [フォーマッタ仕様](fmt.md) |
 | テストの実行・CLI・JSON 出力 | [テストツール仕様](testing.md) |
 | `sin`・`cos` の計算手順・定数・テスト値（Suz との共有正本） | [数学関数の決定的な計算手順](math-spec.md) |

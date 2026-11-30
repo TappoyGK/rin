@@ -42,6 +42,8 @@ pub use imports::{
 };
 #[cfg(feature = "std-value")]
 pub use imports::{ImportSpec, ImportSpecKind, parse_imports};
+#[cfg(feature = "std-value")]
+pub use lexer::is_incomplete_input;
 pub use math::MathFma;
 pub use mem::{MemoryConfig, RegionConfig};
 pub use permissions::{Config, Permission, Permissions};

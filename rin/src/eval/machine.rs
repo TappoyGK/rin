@@ -194,6 +194,7 @@ impl<'a> EnvState<'a> {
             modules: ModuleTable::new(),
             type_env: TypeEnv::with_permissions(config.permissions),
             last_result: RVal::Void,
+            last_steps_left: config.limits.steps,
             io: IoState::new(),
             #[cfg(feature = "std-value")]
             test_failures: None,
