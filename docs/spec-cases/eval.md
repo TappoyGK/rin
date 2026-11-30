@@ -905,3 +905,87 @@ game.HitResult
 | 上限 | 結果 | 値 |
 |---|---|---|
 | 既定 | 値 | `(tuple "42" "-0.0" "true" "a" "hi" "foo")` |
+
+
+### eval-044 rin:text の split・join・trim_start・trim_end の境界
+
+主根拠：`[fn.text]`
+
+**入力：**
+
+```rin
+(import rin:text as *)
+(tuple
+  (split "" ",")
+  (join [] ",")
+  (join [""] ",")
+  (trim_start " \t a \t ")
+  (trim_end " \t a \t ")
+  (trim "\u{b}\u{a0}\u{3000}x\u{3000}\u{a0}\u{b}"))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `(tuple [""] "" "" "a \t " " \t a" "\u{b}\u{a0}\u{3000}x\u{3000}\u{a0}\u{b}")` |
+
+### eval-045 rin:text の空入力に対する空区切り split も実行時エラー
+
+主根拠：`[fn.text]`
+
+期待規則：`[fn.text]`
+
+**入力：**
+
+```rin
+(import rin:text)
+(text.split "" "")
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 実行時エラー | `—` |
+
+### eval-046 rin:text の数値パース受理・拒否・負のゼロと to_text 往復
+
+主根拠：`[fn.text]`
+
+**入力：**
+
+```rin
+(import rin:text as *)
+(tuple
+  (parse_f64 "1_0.5_0")
+  (parse_f64 "1.0e1_0")
+  (parse_f64 "9223372036854775808")
+  (match (parse_f64 "-0") (some(x) (to_text x)) (none ""))
+  (match (parse_f64 (to_text -0.0)) (some(x) (to_text x)) (none ""))
+  (match (parse_f64 (to_text 1.0e21)) (some(x) (to_text x)) (none ""))
+  (match (parse_f64 (to_text 1.0e-7)) (some(x) (to_text x)) (none ""))
+  (match (parse_f64 (to_text inf)) (some(x) (to_text x)) (none ""))
+  (match (parse_f64 (to_text -inf)) (some(x) (to_text x)) (none ""))
+  (match (parse_f64 (to_text nan)) (some(x) (to_text x)) (none ""))
+  (tuple
+    (parse_i64 "1__0")
+    (parse_i64 "_1")
+    (parse_i64 "1_")
+    (parse_i64 "-_1"))
+  (tuple
+    (parse_f64 ".5")
+    (parse_f64 "1.")
+    (parse_f64 "1.0E3")
+    (parse_f64 "1._5")
+    (parse_f64 "1_.5")
+    (parse_f64 "1.0e_3")
+    (parse_f64 "1.0e+_3")
+    (parse_f64 "1.0e3_")))
+```
+
+**期待結果：**
+
+| 上限 | 結果 | 値 |
+|---|---|---|
+| 既定 | 値 | `(tuple some(10.5) some(10000000000.0) some(9223372036854775808.0) "-0.0" "-0.0" "1.0e21" "1.0e-7" "inf" "-inf" "nan" (tuple none none none none) (tuple none none none none none none none none))` |

@@ -272,7 +272,7 @@ and or deftest ->
 
 ## 6. 演算・組み込み関数
 
-**[fn.core]** `import` なしで常に利用できる基本語彙（`core`）は、`[op.arith]`（`+`・`-`・`*`・`/`・`%`）、`[op.cmp]`（`==`・`!=`・`<`・`<=`・`>`・`>=`）、`[op.logic]`（`and`・`or`・`not`）、`[fn.convert]`（`as_f64`・`as_i64`・`ident->text`・`text->ident`）、`[fn.abs]`（`abs`）、および `[fn.list]` の全関数である。
+**[fn.core]** `import` なしで常に利用できる基本語彙（`core`）は、`[op.arith]`（`+`・`-`・`*`・`/`・`%`）、`[op.cmp]`（`==`・`!=`・`<`・`<=`・`>`・`>=`）、`[op.logic]`（`and`・`or`・`not`）、`[fn.convert]`（`as_f64`・`as_i64`・`ident->text`・`text->ident`・`to_text`）、`[fn.abs]`（`abs`）、および `[fn.list]` の全関数である。
 
 **[fn.builtin-modules]** 副作用を持たない標準ライブラリは、予約接頭辞 `rin:` 配下の純粋組み込みモジュールとして提供する。純粋組み込みモジュールは権限許可（`[env.permissions]`）を要さず、すべての環境で `[expr.module]`・`[env.modules]`・`[env.isolation]` に従って `import` でき、取り込んだ関数は第 1 級関数値として高階関数へ渡せる。ホストからの直接呼び出し（`call_in` / `call_in_ref` / `rin_call_in`）は、ソースで `import` していなくても完全なモジュールパスで参照できる。型・シグネチャ照会（`fn_sig_in` / `type_of_in` 等）も、`rin:math` のように型・シグネチャを公開する純粋組み込みモジュールでは未 `import` のまま参照できる（`rin:core` の扱いは `[fn.rin-core]` に従う）。
 
