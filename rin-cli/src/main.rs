@@ -52,6 +52,7 @@ fn main() -> ExitCode {
         &options.module_paths,
         options.filter.as_deref(),
         options.limits,
+        options.permissions,
         options.format,
     ) {
         Ok(true) => ExitCode::SUCCESS,
@@ -136,6 +137,7 @@ fn execute(
     module_paths: &[PathBuf],
     filter: Option<&str>,
     limits: Limits,
+    permissions: rin::Permissions,
     format: Format,
 ) -> Result<bool, String> {
     let mut test_files = BTreeSet::new();
@@ -190,7 +192,17 @@ fn execute(
         .iter()
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
-    let report = rin::test::run_filtered(&source_refs, &module_refs, limits, filter);
+    let report = rin::test::run_with_options(
+        &source_refs,
+        &module_refs,
+        &rin::test::TestOptions {
+            limits,
+            filter,
+            permissions,
+            stdin: "",
+            args: &[],
+        },
+    );
     let resolve = |name: Option<&str>, source: &str| -> Option<&str> {
         let entries = if name.is_some() {
             &module_refs
@@ -238,6 +250,19 @@ fn execute(
                 }
                 if let Some(error) = &test.error {
                     println!("{}", error.render_with(|name| resolve(name, &test.source)));
+                }
+                if test.status != TestStatus::Passed
+                    && (!test.output.is_empty() || test.output_truncated)
+                {
+                    let suffix = if test.output_truncated {
+                        " (truncated)"
+                    } else {
+                        ""
+                    };
+                    println!("  output{suffix}:");
+                    for line in test.output.split('\n') {
+                        println!("    {line}");
+                    }
                 }
             }
             for error in &report.errors {
@@ -336,6 +361,8 @@ fn report_json(report: &TestReport) -> Json {
                         })),
                     ),
                     ("omitted_failures", Json::Number(test.omitted_failures)),
+                    ("output", string(&test.output)),
+                    ("output_truncated", Json::Bool(test.output_truncated)),
                     (
                         "error",
                         test.error.as_ref().map(error_json).unwrap_or(Json::Null),

@@ -17,6 +17,7 @@ pub use crate::permissions::RIN_PERM_IO;
 mod error;
 mod eval;
 mod handles;
+mod io;
 mod modules;
 #[cfg(feature = "std-value")]
 mod schema;
@@ -28,6 +29,7 @@ pub use error::{RinError, RinErrorKind};
 pub use eval::*;
 pub use handles::RinValue;
 use handles::{CAllocator, HandleSlot, RinState, ValueHandles};
+pub use io::*;
 pub use modules::*;
 #[cfg(feature = "std-value")]
 pub use schema::*;

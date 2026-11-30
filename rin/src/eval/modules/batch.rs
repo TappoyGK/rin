@@ -27,6 +27,7 @@ impl EnvState<'_> {
         &mut self,
         modules: &[(&str, &str)],
     ) -> Result<(), ErrRecorded> {
+        self.io.reset_output(&mut self.pool);
         if modules.is_empty() {
             return Ok(());
         }

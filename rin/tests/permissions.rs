@@ -128,12 +128,13 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
     b.eval_ref("(import rin:io) (import rin:io) (import rin:io as debug) (import rin:io as *)")
         .unwrap();
 
-    // 許可ありだが #17 実装前のため未定義シンボルは [expr.module]（env.permission-denied ではない）
-    let err = b.eval_ref("(import rin:io (print))").unwrap_err();
+    // 許可あり・存在するシンボル (print) は受理、未定義シンボル (nonexistent) は [expr.module]
+    b.eval_ref("(import rin:io (print))").unwrap();
+    let err = b.eval_ref("(import rin:io (nonexistent))").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Type);
     assert_eq!(err.rule(), "expr.module");
 
-    let err = b.eval_ref("io.print").unwrap_err();
+    let err = b.eval_ref("io.nonexistent").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Type);
     assert_eq!(err.rule(), "expr.module");
 
@@ -168,14 +169,16 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
     let v = b.eval_ref("(import app/dbg) dbg.answer").unwrap();
     assert_eq!(v.as_int(), Some(42));
 
-    // 凍結後：大域 import を引き継ぎ、未定義参照は [expr.module]
+    // 凍結後：大域 import を引き継ぎ、存在するシンボルは成功、未定義参照は [expr.module]
     let mut m = b.into_machine();
-    let err = m.eval_ref("debug.print").unwrap_err();
+    m.eval_ref("(debug.print \"ok\")").unwrap();
+    assert_eq!(m.output(), "ok");
+    let err = m.eval_ref("debug.nonexistent").unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Type);
     assert_eq!(err.rule(), "expr.module");
 
     // ホスト直接呼び出し：許可あり・未定義は位置 0:0 の [expr.module] 実行時エラー
-    let err = m.call_in_ref("rin:io", "print", &[]).unwrap_err();
+    let err = m.call_in_ref("rin:io", "nonexistent", &[]).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.module");
     assert_eq!(err.at(), Span::default());
@@ -191,7 +194,7 @@ fn enabled_rin_io_distinguishes_undefined_from_denied_and_reimport_is_noop() {
         &mut alloc2,
     );
     let mut m2 = b2.into_machine();
-    let err = m2.call_in_ref("rin:io", "print", &[]).unwrap_err();
+    let err = m2.call_in_ref("rin:io", "nonexistent", &[]).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.module");
     assert_eq!(err.at(), Span::default());
@@ -287,8 +290,16 @@ fn c_ffi_config_permissions_unknown_bits_and_call_in() {
         assert_eq!(CStr::from_ptr(err.rule).to_str().unwrap(), "expr.module");
 
         assert!(rin_build(r_io, imp_src.as_ptr()).ok);
-        // 凍結前 rin_call_in -> 許可あり・未定義なので expr.module
+        // 凍結前 rin_call_in -> 許可あり・存在すれば成功、未定義は expr.module
         let res = rin_call_in(r_io, c"rin:io".as_ptr(), c"print".as_ptr(), ptr::null(), 0);
+        assert!(res.ok);
+        let res = rin_call_in(
+            r_io,
+            c"rin:io".as_ptr(),
+            c"nonexistent".as_ptr(),
+            ptr::null(),
+            0,
+        );
         assert!(!res.ok);
         let err = &*rin_last_error(r_io);
         assert_eq!(err.kind, RinErrorKind::Runtime);
@@ -296,13 +307,19 @@ fn c_ffi_config_permissions_unknown_bits_and_call_in() {
 
         assert!(rin_freeze(r_io));
         assert_eq!(rin_permissions(r_io), RIN_PERM_IO);
-        let res = rin_eval(r_io, c"io.print".as_ptr());
+        let res = rin_eval(r_io, c"io.nonexistent".as_ptr());
         assert!(!res.ok);
         let err = &*rin_last_error(r_io);
         assert_eq!(err.kind, RinErrorKind::Type);
         assert_eq!(CStr::from_ptr(err.rule).to_str().unwrap(), "expr.module");
 
-        let res = rin_call_in(r_io, c"rin:io".as_ptr(), c"print".as_ptr(), ptr::null(), 0);
+        let res = rin_call_in(
+            r_io,
+            c"rin:io".as_ptr(),
+            c"nonexistent".as_ptr(),
+            ptr::null(),
+            0,
+        );
         assert!(!res.ok);
         let err = &*rin_last_error(r_io);
         assert_eq!(err.kind, RinErrorKind::Runtime);
@@ -351,7 +368,8 @@ fn std_value_convenience_eval_and_machine_call_in() {
     )
     .freeze()
     .unwrap();
-    let err = m_ok.call_in("rin:io", "print", &[]).unwrap_err();
+    assert!(m_ok.call_in("rin:io", "print", &[]).is_ok());
+    let err = m_ok.call_in("rin:io", "nonexistent", &[]).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.module");
     assert_eq!(err.at, Span::default());

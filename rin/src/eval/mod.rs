@@ -4,6 +4,9 @@ mod builtins;
 mod host_api;
 pub use host_api::TypeArg;
 mod host_vals;
+mod io;
+pub use io::OutputSink;
+pub(crate) use io::{IoBuffer, IoState, OutputTarget};
 mod machine;
 mod modules;
 mod ops;
@@ -29,10 +32,10 @@ use crate::math::MathFma;
 use crate::mem::{AllocCore, RawMap, RawStr, RawVec, WorkArena, fnv1a_bytes};
 use crate::parser::{parse_program_work, parse_type_expr_work};
 use crate::permissions::{
-    Config, Permission, Permissions, RIN_MATH_EXPORT_NAMES, RIN_TEST_EXPORT_NAMES,
-    RIN_TEXT_EXPORT_NAMES, RinMathExport, builtin_module_permission, is_pure_builtin_module,
-    is_test_builtin_module, lookup_rin_core_export, lookup_rin_math_export, lookup_rin_test_export,
-    lookup_rin_text_export,
+    Config, Permission, Permissions, RIN_IO_EXPORT_NAMES, RIN_MATH_EXPORT_NAMES,
+    RIN_TEST_EXPORT_NAMES, RIN_TEXT_EXPORT_NAMES, RinMathExport, builtin_module_permission,
+    is_pure_builtin_module, is_test_builtin_module, lookup_rin_core_export, lookup_rin_io_export,
+    lookup_rin_math_export, lookup_rin_test_export, lookup_rin_text_export,
 };
 use crate::pool::{Obj, Pool, RVal};
 use crate::typecheck::{
@@ -393,6 +396,7 @@ pub(super) struct EnvState<'a> {
     modules: ModuleTable,
     type_env: TypeEnv,
     last_result: RVal,
+    pub(super) io: IoState<'a>,
     #[cfg(feature = "std-value")]
     test_failures: Option<crate::test::TestFailureLog>,
 }
@@ -477,6 +481,7 @@ pub(super) struct Runner<'a, 'p> {
     /// 読み込み段階の 1 回の `eval` 中に新規追加した大域束縛 ID（失敗時に無確保で取り消す）。
     pub(super) added_globals: RawVec<u32>,
     pub(super) stack: ValueStack,
+    pub(super) io: &'a mut IoState<'p>,
     #[cfg(feature = "std-value")]
     pub(super) test_failures: Option<&'a mut crate::test::TestFailureLog>,
 }

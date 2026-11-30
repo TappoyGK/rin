@@ -2,6 +2,7 @@
 
 pub(super) mod callbacks;
 mod collections;
+mod io;
 mod text;
 
 use crate::bytecode::BuiltinId;
@@ -24,6 +25,9 @@ impl BuiltinId {
                 | Self::FlatMap
                 | Self::Fold
                 | Self::SortBy
+                | Self::TestCaptureOutput
+                | Self::TestWithStdin
+                | Self::TestWithArgs
         )
     }
 }
@@ -269,6 +273,14 @@ impl Runner<'_, '_> {
             | BuiltinId::TextAsciiLower
             | BuiltinId::TextParseI64
             | BuiltinId::TextParseF64 => self.eval_text_builtin(b, args, span),
+            BuiltinId::IoPrint
+            | BuiltinId::IoPrintln
+            | BuiltinId::IoStdin
+            | BuiltinId::IoArgs
+            | BuiltinId::IoFlag
+            | BuiltinId::IoOpt
+            | BuiltinId::IoOpts
+            | BuiltinId::IoPositional => self.eval_io_builtin(b, args, span),
             BuiltinId::Find
             | BuiltinId::Any
             | BuiltinId::All
@@ -276,7 +288,10 @@ impl Runner<'_, '_> {
             | BuiltinId::Filter
             | BuiltinId::FlatMap
             | BuiltinId::Fold
-            | BuiltinId::SortBy => {
+            | BuiltinId::SortBy
+            | BuiltinId::TestCaptureOutput
+            | BuiltinId::TestWithStdin
+            | BuiltinId::TestWithArgs => {
                 unreachable!("callback builtins are handled by the VM frame loop")
             }
         }

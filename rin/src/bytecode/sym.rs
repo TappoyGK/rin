@@ -68,6 +68,9 @@ pub(crate) enum BuiltinId {
     // テスト環境専用組み込みモジュール（`rin:test`）の組み込み関数 ID。
     TestAssert,
     TestAssertEq,
+    TestCaptureOutput,
+    TestWithStdin,
+    TestWithArgs,
     // 純粋組み込みモジュール（`rin:text`）の組み込み関数 ID。
     TextConcat,
     TextJoin,
@@ -82,6 +85,15 @@ pub(crate) enum BuiltinId {
     TextAsciiLower,
     TextParseI64,
     TextParseF64,
+    // 権限付き組み込みモジュール（`rin:io`）の組み込み関数 ID。
+    IoPrint,
+    IoPrintln,
+    IoStdin,
+    IoArgs,
+    IoFlag,
+    IoOpt,
+    IoOpts,
+    IoPositional,
 }
 
 /// `core`（`import` 不要の基本語彙）に属する組み込み関数の個数。
@@ -147,6 +159,9 @@ impl BuiltinId {
         Self::Ceil,
         Self::TestAssert,
         Self::TestAssertEq,
+        Self::TestCaptureOutput,
+        Self::TestWithStdin,
+        Self::TestWithArgs,
         Self::TextConcat,
         Self::TextJoin,
         Self::TextSplit,
@@ -160,6 +175,14 @@ impl BuiltinId {
         Self::TextAsciiLower,
         Self::TextParseI64,
         Self::TextParseF64,
+        Self::IoPrint,
+        Self::IoPrintln,
+        Self::IoStdin,
+        Self::IoArgs,
+        Self::IoFlag,
+        Self::IoOpt,
+        Self::IoOpts,
+        Self::IoPositional,
     ];
 
     /// `core` に属する組み込み関数一覧（先頭 `CORE_BUILTIN_COUNT` 個）。
@@ -225,6 +248,9 @@ impl BuiltinId {
             Self::ToText => "to_text",
             Self::TestAssert => "assert",
             Self::TestAssertEq => "assert_eq",
+            Self::TestCaptureOutput => "capture_output",
+            Self::TestWithStdin => "with_stdin",
+            Self::TestWithArgs => "with_args",
             Self::TextConcat => "concat",
             Self::TextJoin => "join",
             Self::TextSplit => "split",
@@ -238,6 +264,14 @@ impl BuiltinId {
             Self::TextAsciiLower => "ascii_lower",
             Self::TextParseI64 => "parse_i64",
             Self::TextParseF64 => "parse_f64",
+            Self::IoPrint => "print",
+            Self::IoPrintln => "println",
+            Self::IoStdin => "stdin",
+            Self::IoArgs => "args",
+            Self::IoFlag => "flag",
+            Self::IoOpt => "opt",
+            Self::IoOpts => "opts",
+            Self::IoPositional => "positional",
         }
     }
 }

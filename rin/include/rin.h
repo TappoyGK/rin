@@ -231,7 +231,7 @@ size_t rin_fn_sig_format_in(const Rin *rin, const char *mod_name, const char *fn
  * ポインタと文字列は同じ rin の次の評価・呼び出し・状態変更操作（rin_build / rin_eval /
  * rin_eval_with / rin_eval_with_resolved / rin_load / rin_load_modules / rin_parse_imports /
  * rin_call / rin_call_in / rin_resolve_type / rin_bind / rin_bind_resolved / rin_freeze /
- * rin_set_math_fma）、値構築失敗（rin_int 等 / rin_struct_set）、
+ * rin_set_math_fma / rin_set_stdin / rin_set_args / rin_set_output_sink）、値構築失敗（rin_int 等 / rin_struct_set）、
  * 所有ハンドルを返す読み取り 5 関数（rin_car / rin_cdr / rin_field / rin_unwrap /
  * rin_tuple_get）のハンドル確保失敗、または rin_free まで有効。
  * 状態変更・評価操作は冒頭で前回のエラーをクリアし、失敗時に新しいエラーを記録する。
@@ -242,6 +242,24 @@ size_t rin_fn_sig_format_in(const Rin *rin, const char *mod_name, const char *fn
  * 同じ rin の操作・解放と並行して参照してはならない。
  */
 const RinError *rin_last_error(const Rin *rin);
+
+/* 標準入出力・コマンドライン引数（rin:io）API（読み込み段階・実行段階の両方で利用可能）。
+ * - rin_set_stdin / rin_set_args はバイト長付き UTF-8 を受け取り、途中の NUL バイトも保持する。
+ *   確保失敗時は元の設定を維持し、rin_last_error を更新して false を返す。
+ * - rin_last_output は直前の最外側評価・呼び出し・読み込み操作の出力を借用する。
+ *   ポインタは次の評価・呼び出し・状態変更操作または rin_free まで有効。結果・エラーを消さない。
+ *   rin == NULL のときは out_len != NULL なら *out_len = 0 を書いて NULL を返す。
+ *   rin != NULL かつ out_len == NULL のときは長さ書き込みを省略して有効なポインタを返す。
+ *   RIN_PERM_IO 未許可時またはシンク設定時は空文字列（*out_len = 0）を返す。
+ * - rin_set_output_sink の write に NULL を渡すとバッファ方式へ戻す。
+ *   シンクは同期呼び出しされ、data はコールバック中のみ有効。分割単位は行や print 呼び出しと
+ *   一致するとは限らない。コールバック内から同じ rin への再入・設定変更を行ってはならない。
+ */
+typedef void (*RinOutputSinkFn)(void *user_data, const uint8_t *data, size_t len);
+bool rin_set_stdin(Rin *rin, const uint8_t *data, size_t len);
+bool rin_set_args(Rin *rin, const uint8_t *const *args, const size_t *lens, size_t count);
+const uint8_t *rin_last_output(const Rin *rin, size_t *out_len);
+bool rin_set_output_sink(Rin *rin, RinOutputSinkFn write, void *user_data);
 
 /* 値ハンドル構築・解放（すべて Rin のアロケータ上で確保される。使い終わったら rin_drop で返却）。
  * 確保失敗・NULL 引数・不正 UTF-8 等のエラー時は NULL（rin_struct_set は false）を返し、

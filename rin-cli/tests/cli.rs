@@ -302,3 +302,70 @@ fn formatter_rejects_explicit_symlinks() {
     }
     assert_eq!(fs::read_to_string(f.0.join("real.rin")).unwrap(), "[1 2]");
 }
+
+#[test]
+fn test_allow_io_cli_text_and_json_output() {
+    let f = Fixture::new();
+    f.write(
+        "io_test.rin",
+        r#"
+(import rin:test)
+(import rin:io)
+
+(deftest "passes with output"
+  (io.println "hidden-on-pass")
+  (test.assert true))
+
+(deftest "fails with output"
+  (io.println "shown-on-fail")
+  (test.assert false))
+"#,
+    );
+
+    // Without --allow io: fails with exit code 1 (env.permission-denied)
+    let denied = f.run(&["test", "io_test.rin"]);
+    assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    assert!(
+        String::from_utf8_lossy(&denied.stdout).contains("env.permission-denied"),
+        "stdout: {}",
+        String::from_utf8_lossy(&denied.stdout)
+    );
+
+    // Unknown --allow value: exit code 2
+    let unknown = f.run(&["test", "--allow", "net", "io_test.rin"]);
+    assert_eq!(unknown.status.code(), Some(2), "{unknown:?}");
+
+    // With --allow io (repeatable) in text format: FAIL shows output, ok does not
+    let text_out = f.run(&["test", "--allow", "io", "--allow", "io", "io_test.rin"]);
+    assert_eq!(text_out.status.code(), Some(1), "{text_out:?}");
+    let text_stdout = String::from_utf8_lossy(&text_out.stdout);
+    assert!(
+        text_stdout.contains("shown-on-fail"),
+        "expected FAIL output in text: {text_stdout}"
+    );
+    assert!(
+        !text_stdout.contains("hidden-on-pass"),
+        "did not expect ok output in text: {text_stdout}"
+    );
+
+    // With --allow io in JSON format: clean JSON with output & output_truncated on every test
+    let json_out = f.run(&["test", "--allow", "io", "--format", "json", "io_test.rin"]);
+    assert_eq!(json_out.status.code(), Some(1), "{json_out:?}");
+    let json_stdout = String::from_utf8_lossy(&json_out.stdout);
+    assert!(
+        json_stdout.trim_start().starts_with('{'),
+        "raw print output must not precede JSON: {json_stdout}"
+    );
+    assert!(
+        json_stdout.contains("\"output\":\"hidden-on-pass\\n\""),
+        "json: {json_stdout}"
+    );
+    assert!(
+        json_stdout.contains("\"output\":\"shown-on-fail\\n\""),
+        "json: {json_stdout}"
+    );
+    assert!(
+        json_stdout.contains("\"output_truncated\":false"),
+        "json: {json_stdout}"
+    );
+}

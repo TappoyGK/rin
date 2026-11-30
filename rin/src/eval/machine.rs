@@ -194,6 +194,7 @@ impl<'a> EnvState<'a> {
             modules: ModuleTable::new(),
             type_env: TypeEnv::with_permissions(config.permissions),
             last_result: RVal::Void,
+            io: IoState::new(),
             #[cfg(feature = "std-value")]
             test_failures: None,
         }
@@ -219,7 +220,9 @@ impl<'a> EnvState<'a> {
         if let Some(perm) = builtin_module_permission(path)
             && self.permissions.is_enabled(perm)
         {
-            return self.register_empty_builtin_module(perm.module_path());
+            return match perm {
+                Permission::Io => self.register_rin_io(),
+            };
         }
         Ok(())
     }
@@ -317,7 +320,7 @@ impl<'a> EnvState<'a> {
         let snap = self.type_env.snapshot();
         let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
         let mut export_val_names: RawVec<RawStr> = RawVec::new();
-        let mut runtime_exports: [(&str, RVal); 2] = [("", RVal::Void); 2];
+        let mut runtime_exports: [(&str, RVal); 5] = [("", RVal::Void); 5];
         for (idx, &ename) in RIN_TEST_EXPORT_NAMES.iter().enumerate() {
             if self.syms.intern(&mut self.pool, ename).is_none() {
                 self.type_env.rollback(snap);
@@ -543,27 +546,64 @@ impl<'a> EnvState<'a> {
         Ok(())
     }
 
-    fn register_empty_builtin_module(&mut self, name: &str) -> Result<(), ErrRecorded> {
+    fn register_rin_io(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:io";
         let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
         let snap = self.type_env.snapshot();
-        let Some(raw_name) = RawStr::from_perm(&mut self.pool.perm, &mut self.pool.core, name)
-        else {
-            return Err(self.pool.core.err_oom(Span::default()));
-        };
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 8] = [("", RVal::Void); 8];
+        for (idx, &ename) in RIN_IO_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let bid = lookup_rin_io_export(ename).expect("rin:io export");
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
         let menv = ModuleTypeEnv {
-            name: raw_name,
-            exports_vals: RawMap::new(),
+            name: RawStr::from_static(name),
+            exports_vals,
             exports_types: RawMap::new(),
-            export_val_names: RawVec::new(),
+            export_val_names,
             export_type_names: RawVec::new(),
         };
-        self.type_env.define_module(
+        if let Err(e) = self.type_env.define_module(
             &mut self.pool.perm,
             &mut self.pool.core,
             menv,
             Span::default(),
-        )?;
-        let mod_obj_id = match self.pool.alloc_module_owned(name, &[], Span::default()) {
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
             Ok(id) => id,
             Err(e) => {
                 self.type_env.rollback(snap);
@@ -751,6 +791,7 @@ impl<'a> EnvState<'a> {
 
     #[cfg(feature = "std-value")]
     pub(super) fn eval_building(&mut self, source: &str) -> Result<Value, Error> {
+        self.io.reset_output(&mut self.pool);
         let mark = self.pool.work.mark(&self.pool.core);
         let exprs =
             match parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false) {
@@ -820,6 +861,7 @@ impl<'a> EnvState<'a> {
         source: &str,
         bindings: &[(&str, &str, Value)],
     ) -> Result<Value, Error> {
+        self.io.reset_output(&mut self.pool);
         let outer_mark = self.pool.work.mark(&self.pool.core);
         let res = self.eval_frozen_inner(source, bindings);
         self.syms.clear_temp();
@@ -1103,6 +1145,7 @@ impl<'a> EnvState<'a> {
         setup: &[crate::ast::Expr],
         body: &[crate::ast::Expr],
     ) -> Result<(), Error> {
+        self.io.reset_output(&mut self.pool);
         let mark = self.pool.work.mark(&self.pool.core);
         let mut combined = RawVec::<crate::ast::Expr>::new();
         for &e in setup.iter().chain(body.iter()) {
@@ -1175,6 +1218,7 @@ impl<'a> EnvState<'a> {
         args: &[Value],
         frozen: bool,
     ) -> Result<Value, Error> {
+        self.io.reset_output(&mut self.pool);
         let Some((sym_id, callee)) = self
             .syms
             .get(fn_name)
@@ -1332,6 +1376,7 @@ impl<'a> EnvState<'a> {
             added_globals: RawVec::new(),
             #[cfg(feature = "std-value")]
             test_failures: self.test_failures.as_mut(),
+            io: &mut self.io,
             stack: ValueStack::new(),
         }
     }
@@ -1339,6 +1384,7 @@ impl<'a> EnvState<'a> {
 
 impl Drop for EnvState<'_> {
     fn drop(&mut self) {
+        self.io.drop_resources(&mut self.pool);
         let last = std::mem::replace(&mut self.last_result, RVal::Void);
         self.pool.release_val(last);
         self.modules.release_all(&mut self.pool);
