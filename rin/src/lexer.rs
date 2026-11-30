@@ -52,52 +52,151 @@ pub struct Token {
     pub attached: bool,
 }
 
-/// 対話環境（REPL）向けに、入力が改行を追加すれば合法になり得る未完状態かを字句規則で判定する。
+/// 対話環境（REPL）向けに、行をまたいで状態を保持しながら未完入力を O(入力長) で判定するスキャナ。
 ///
 /// 閉じられていない括弧 `(`・`[`・`{`、複数行文字列リテラル `"""..."""`、または
-/// テンプレート埋め込み `${...}` の途中で EOF に達した場合に `true` を返す。
+/// テンプレート埋め込み `${...}` の途中で EOF に達した場合に `feed` が `true` を返す。
 /// 通常文字列 `"..."` の行末未閉鎖や括弧不一致など確定したエラーは `false` を返す。
 #[cfg(feature = "std-value")]
-pub fn is_incomplete_input(input: &str) -> bool {
-    let mut lexer = Lexer::new(input);
-    let mut braces = Vec::new();
-    let mut delims: Vec<u8> = Vec::new();
-    loop {
-        match lexer.next_token(&mut braces) {
-            Ok(tok) => match tok.kind {
-                TokenKind::LParen => delims.push(b')'),
-                TokenKind::LBracket => delims.push(b']'),
-                TokenKind::LBrace => delims.push(b'}'),
-                TokenKind::RParen => {
-                    if delims.pop() != Some(b')') {
-                        return false;
+pub struct IncompleteScanner {
+    pos: usize,
+    line: usize,
+    col: usize,
+    braces: Vec<BraceEntry>,
+    delims: Vec<u8>,
+    multiline_wait: Option<MultilineWait>,
+}
+
+#[cfg(feature = "std-value")]
+struct MultilineWait {
+    resume_pos: usize,
+    resume_line: usize,
+    resume_col: usize,
+    scanned_up_to: usize,
+}
+
+#[cfg(feature = "std-value")]
+impl Default for IncompleteScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "std-value")]
+impl IncompleteScanner {
+    /// 空の状態のスキャナを生成する。
+    pub fn new() -> Self {
+        Self {
+            pos: 0,
+            line: 1,
+            col: 1,
+            braces: Vec::new(),
+            delims: Vec::new(),
+            multiline_wait: None,
+        }
+    }
+
+    /// 状態を初期状態へ戻す（1 単位の入力が確定した後に呼ぶ）。
+    pub fn reset(&mut self) {
+        self.pos = 0;
+        self.line = 1;
+        self.col = 1;
+        self.braces.clear();
+        self.delims.clear();
+        self.multiline_wait = None;
+    }
+
+    /// 先頭から追記され続けるバッファ `input` の追記分だけを走査し、
+    /// 改行を追加すれば合法になり得る未完状態かを返す。
+    pub fn feed(&mut self, input: &str) -> bool {
+        if let Some(wait) = &mut self.multiline_wait {
+            let added = &input[wait.scanned_up_to..];
+            if !contains_line_start_triple_quote(added) {
+                wait.scanned_up_to = input.len();
+                return true;
+            }
+            self.pos = wait.resume_pos;
+            self.line = wait.resume_line;
+            self.col = wait.resume_col;
+            self.multiline_wait = None;
+        }
+
+        let mut lexer = Lexer::new(input);
+        lexer.pos = self.pos;
+        lexer.line = self.line;
+        lexer.col = self.col;
+
+        loop {
+            let before_pos = lexer.pos;
+            let before_line = lexer.line;
+            let before_col = lexer.col;
+            match lexer.next_token(&mut self.braces) {
+                Ok(tok) => match tok.kind {
+                    TokenKind::LParen => self.delims.push(b')'),
+                    TokenKind::LBracket => self.delims.push(b']'),
+                    TokenKind::LBrace => self.delims.push(b'}'),
+                    TokenKind::RParen => {
+                        if self.delims.pop() != Some(b')') {
+                            return false;
+                        }
                     }
-                }
-                TokenKind::RBracket => {
-                    if delims.pop() != Some(b']') {
-                        return false;
+                    TokenKind::RBracket => {
+                        if self.delims.pop() != Some(b']') {
+                            return false;
+                        }
                     }
-                }
-                TokenKind::RBrace => {
-                    if delims.pop() != Some(b'}') {
-                        return false;
+                    TokenKind::RBrace => {
+                        if self.delims.pop() != Some(b'}') {
+                            return false;
+                        }
                     }
-                }
-                TokenKind::TemplateStart(_) => delims.push(b'}'),
-                TokenKind::TemplateMid(_) => {}
-                TokenKind::TemplateEnd(_) => {
-                    if delims.pop() != Some(b'}') {
-                        return false;
+                    TokenKind::TemplateStart(_) => self.delims.push(b'}'),
+                    TokenKind::TemplateMid(_) => {}
+                    TokenKind::TemplateEnd(_) => {
+                        if self.delims.pop() != Some(b'}') {
+                            return false;
+                        }
                     }
+                    TokenKind::Eof => {
+                        self.pos = lexer.pos;
+                        self.line = lexer.line;
+                        self.col = lexer.col;
+                        return !self.delims.is_empty();
+                    }
+                    _ => {}
+                },
+                Err(err) => {
+                    if err.message == "unterminated multiline string literal" {
+                        self.multiline_wait = Some(MultilineWait {
+                            resume_pos: before_pos,
+                            resume_line: before_line,
+                            resume_col: before_col,
+                            scanned_up_to: input.len(),
+                        });
+                        return true;
+                    }
+                    return false;
                 }
-                TokenKind::Eof => return !delims.is_empty(),
-                _ => {}
-            },
-            Err(err) => {
-                return err.message == "unterminated multiline string literal";
             }
         }
     }
+}
+
+#[cfg(feature = "std-value")]
+fn contains_line_start_triple_quote(s: &str) -> bool {
+    for line in s.split('\n') {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        if trimmed.starts_with("\"\"\"") {
+            return true;
+        }
+    }
+    false
+}
+
+/// 1 回の呼び出しで入力文字列が未完状態かを判定する簡易関数。
+#[cfg(feature = "std-value")]
+pub fn is_incomplete_input(input: &str) -> bool {
+    IncompleteScanner::new().feed(input)
 }
 
 #[cfg(feature = "std-value")]

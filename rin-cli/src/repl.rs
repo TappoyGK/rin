@@ -2,7 +2,7 @@
 use crate::arguments::ReplOptions;
 use crate::modules::{LoadOutcome, canonicalize_module_roots, load_reachable_dependencies};
 use crate::run::{StdoutStreamSink, WriteSink, finish_stdout_stream};
-use rin::{Builder, Config, HeapAllocator, Limits, Permission, Permissions, is_incomplete_input};
+use rin::{Builder, Config, HeapAllocator, IncompleteScanner, Limits, Permission, Permissions};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
@@ -44,6 +44,7 @@ pub fn execute(options: &ReplOptions) -> ExitCode {
         builder.set_output_sink(Some(&mut stdout_sink));
         let mut source_map: BTreeMap<String, String> = BTreeMap::new();
         let mut buffer = String::new();
+        let mut scanner = IncompleteScanner::new();
         let mut line = String::new();
 
         loop {
@@ -114,11 +115,12 @@ pub fn execute(options: &ReplOptions) -> ExitCode {
             if !buffer.ends_with('\n') {
                 buffer.push('\n');
             }
-            if is_incomplete_input(&buffer) {
+            if scanner.feed(&buffer) {
                 continue;
             }
 
             let unit = std::mem::take(&mut buffer);
+            scanner.reset();
             if let Err(code) =
                 eval_repl_unit(&mut builder, &unit, &roots, &mut source_map, &stdout_err)
             {
@@ -274,7 +276,7 @@ fn eval_repl_unit(
 ) -> Result<(), ExitCode> {
     match load_reachable_dependencies(builder, source, roots, source_map) {
         LoadOutcome::Ok => {}
-        LoadOutcome::CliError(msg) => {
+        LoadOutcome::ResolveError(msg) | LoadOutcome::IoError(msg) => {
             let _ = finish_stdout_stream(stdout_err);
             eprintln!("error: {msg}");
             return Ok(());

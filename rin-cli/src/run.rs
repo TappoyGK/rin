@@ -157,7 +157,12 @@ pub fn execute(options: &RunOptions) -> ExitCode {
 
     match load_reachable_dependencies(&mut builder, &script_source, &roots, &mut source_map) {
         LoadOutcome::Ok => {}
-        LoadOutcome::CliError(msg) => {
+        LoadOutcome::ResolveError(msg) => {
+            let _ = finish_stdout_stream(&stdout_err);
+            eprintln!("error: {msg}");
+            return ExitCode::from(1);
+        }
+        LoadOutcome::IoError(msg) => {
             let _ = finish_stdout_stream(&stdout_err);
             eprintln!("error: {msg}");
             return ExitCode::from(2);

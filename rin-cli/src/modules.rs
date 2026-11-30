@@ -27,10 +27,12 @@ pub fn canonicalize_module_roots(module_paths: &[PathBuf]) -> Result<Vec<PathBuf
 pub enum LoadOutcome {
     /// 依存読み込み完了（不足なしまたは全読み込み成功）。
     Ok,
-    /// Rin 評価器側の読み込み・型・実行エラー。
+    /// Rin 評価器側の読み込み・型・実行エラー（`rin run` 終了コード 1）。
     EvalError(Error),
-    /// CLI 側のファイル読み取り・未対応接頭辞・重複候補エラー。
-    CliError(String),
+    /// モジュール解決エラー：候補の重複・未対応の接頭辞（`rin run` 終了コード 1）。
+    ResolveError(String),
+    /// ファイル読み取り失敗・不正 UTF-8（`rin run` 終了コード 2）。
+    IoError(String),
 }
 
 /// `root_source` から `parse_imports` で辿れる未読み込みの依存モジュールだけを探索し、
@@ -64,7 +66,7 @@ pub fn load_reachable_dependencies(
             continue;
         }
         if path.contains(':') {
-            return LoadOutcome::CliError(format!(
+            return LoadOutcome::ResolveError(format!(
                 "unsupported module prefix in '{path}' (only 'rin:' is supported by CLI)"
             ));
         }
@@ -80,7 +82,7 @@ pub fn load_reachable_dependencies(
                 let canon = match fs::canonicalize(&candidate) {
                     Ok(c) => c,
                     Err(e) => {
-                        return LoadOutcome::CliError(format!("{}: {e}", candidate.display()));
+                        return LoadOutcome::IoError(format!("{}: {e}", candidate.display()));
                     }
                 };
                 if seen_canon.insert(canon.clone()) {
@@ -91,7 +93,7 @@ pub fn load_reachable_dependencies(
 
         if candidates.len() > 1 {
             let list: Vec<String> = candidates.iter().map(|p| p.display().to_string()).collect();
-            return LoadOutcome::CliError(format!(
+            return LoadOutcome::ResolveError(format!(
                 "ambiguous module '{path}': multiple candidates found ({})",
                 list.join(", ")
             ));
@@ -104,7 +106,7 @@ pub fn load_reachable_dependencies(
 
         let src = match fs::read_to_string(&file) {
             Ok(s) => s,
-            Err(e) => return LoadOutcome::CliError(format!("{}: {e}", file.display())),
+            Err(e) => return LoadOutcome::IoError(format!("{}: {e}", file.display())),
         };
         if let Ok(sub_imports) = parse_imports(&src) {
             for imp in sub_imports {

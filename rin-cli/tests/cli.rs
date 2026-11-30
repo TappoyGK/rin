@@ -468,13 +468,13 @@ fn run_module_resolution_unused_ambiguous_prefix_and_result_budget() {
         ],
         b"",
     );
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("ambiguous module 'used'"));
 
-    // Unsupported module prefix (non-rin:) -> error
+    // Unsupported module prefix (non-rin:) -> error (exit 1)
     f.write("bad_prefix.rin", "(import std:gui/window) 1");
     let out = f.run_with_stdin(&["run", "--module-path", "m1", "bad_prefix.rin"], b"");
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("unsupported module prefix"));
 
     // Result formatting respects remaining step budget on shared DAG
@@ -589,4 +589,14 @@ big
         stdout.contains("2\n"),
         "binding 'big' must remain defined after display failure: stdout={stdout}"
     );
+
+    // Large multiline input (5000 lines) completes quickly in linear time via IncompleteScanner
+    let mut many_lines = String::from("(len [\n");
+    for _ in 0..5000 {
+        many_lines.push_str("  1\n");
+    }
+    many_lines.push_str("])\n:quit\n");
+    let out = f.run_with_stdin(&["repl"], many_lines.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "5000\n");
 }
