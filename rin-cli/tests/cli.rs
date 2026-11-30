@@ -601,6 +601,27 @@ big
         String::from_utf8_lossy(&out.stderr)
     );
 
+    // Unterminated normal string inside multiline template `${...}` must be diagnosed immediately
+    let inner_err = "\"\"\"\n${(+ 1\n\"a\n(+ 40 2)\n:quit\n";
+    let out = f.run_with_stdin(&["repl"], inner_err.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "42\n");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("src.string"),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // Many escaped `\"""` lines inside a multiline string stay linear time
+    let mut escaped_ml = String::from("(fn () \"\"\"\n");
+    for _ in 0..5000 {
+        escaped_ml.push_str("  a\\\"\"\"\n");
+    }
+    escaped_ml.push_str("  \"\"\")\n:quit\n");
+    let out = f.run_with_stdin(&["repl"], escaped_ml.as_bytes());
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "<fn>\n");
+
     // Large multiline input (5000 lines) completes quickly in linear time via IncompleteScanner
     let mut many_lines = String::from("(len [\n");
     for _ in 0..5000 {
