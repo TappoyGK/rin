@@ -246,6 +246,12 @@ pub(crate) struct WorkMark {
 /// 1 回の評価または読み込みの間に使う作業領域。
 ///
 /// 終了時に `reset` で先頭へ巻き戻し、確保済みチャンクを解放せず再利用する。
+///
+/// # 不変条件
+/// `cur` より後ろのチャンクは、すべて `used == 0` である。
+/// - `used` を増やすのは `alloc_raw`・`try_grow_in_place`（`cur` のチャンクのみ）と
+///   `alloc_raw_slow`（`cur` 以降または末尾に追加したチャンクを使い、そこを新しい `cur` にする）だけである。
+/// - `rewind` と `reset` は巻き戻し先より後ろかつ巻き戻し前の `cur` までのチャンクを `0` に戻してから `cur` を更新する。
 pub(crate) struct WorkArena {
     head: Option<NonNull<ChunkHeader>>,
     cur: Option<NonNull<ChunkHeader>>,
@@ -286,12 +292,19 @@ impl WorkArena {
                 self.reset(core);
             }
             Some(mut target) => {
+                let old_cur = self.cur;
                 // SAFETY: `target` はこのアリーナのチャンクチェーン上にある。
                 let mut next = unsafe {
                     target.as_mut().used = mark.used;
                     target.as_ref().next
                 };
+                // 不変条件により `old_cur` より後ろはすでに `used == 0` なので、`old_cur` までで打ち切る。
+                let mut prev = Some(target);
                 while let Some(mut c) = next {
+                    if prev == old_cur {
+                        break;
+                    }
+                    prev = Some(c);
                     // SAFETY: チェーン上の後続チャンクを空にリセットする。
                     next = unsafe {
                         c.as_mut().used = 0;
@@ -306,13 +319,18 @@ impl WorkArena {
 
     /// 作業領域全体を先頭へ巻き戻す。チャンクは解放せず次回評価で再利用する。
     pub fn reset(&mut self, core: &mut AllocCore<'_>) {
+        let old_cur = self.cur;
         let mut cursor = self.head;
         while let Some(mut c) = cursor {
-            // SAFETY: チェーン上の全チャンクの `used` を 0 に戻す。
+            let last = Some(c) == old_cur;
+            // SAFETY: 先頭から `old_cur` までのチャンクの `used` を 0 に戻す（後ろは不変条件により既に 0）。
             cursor = unsafe {
                 c.as_mut().used = 0;
                 c.as_ref().next
             };
+            if last {
+                break;
+            }
         }
         self.cur = self.head;
         core.set_work_bytes(0);
