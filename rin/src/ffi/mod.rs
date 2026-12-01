@@ -19,6 +19,7 @@ mod eval;
 mod handles;
 mod io;
 mod modules;
+mod record;
 #[cfg(feature = "std-value")]
 mod schema;
 mod value;
@@ -31,6 +32,7 @@ pub use handles::RinValue;
 use handles::{CAllocator, HandleSlot, RinState, ValueHandles};
 pub use io::*;
 pub use modules::*;
+pub use record::*;
 #[cfg(feature = "std-value")]
 pub use schema::*;
 pub use value::*;

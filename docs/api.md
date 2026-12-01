@@ -419,6 +419,31 @@ println!("{}", error.render(source));
   | ^
 ```
 
+### 1.7 実行記録・再生 API（`rin::record`）
+
+記録モデル・再現境界・専用 S 式データ形式・3 つの独立上限の詳細は [実行記録・再生仕様](recording.md) を正本とする。
+
+#### ゼロヒープ記録フック（常に利用可能）
+
+```rust
+impl<'a> Builder<'a> {
+    pub fn set_recorder(
+        &mut self,
+        hook: Option<&'a mut dyn rin::record::RecordHook>,
+    ) -> Result<(), ErrorRef<'_>>;
+}
+```
+
+- `Builder::set_recorder` は最初の操作（`bind`・`load_module`・`load_modules`・`eval`・`resolve_type`・`freeze` 等）より前にのみ呼び出せる。設定したフックは `freeze` / `into_machine` で `Machine` へ引き継がれる。
+- `RecordHook` は `on_env_init`・`on_op_start`・`on_output_chunk`・`on_setup_op`・`on_eval_record` を借用ビュー（`SetupEventRef`・`EvalEventRef`・`RecordValueRef`・`RecordMetaRef`）で受け取り、システムヒープを使わず記録できる。フック内から同じ評価器へ再入してはならない。
+
+#### `std-value` 向けレコーダ・再生 API
+
+- `RingRecorder::new(limits: RecordLimits)`：直近 `max_records` 件・合計 `max_total_bytes` バイト以内の凍結後評価をリングバッファ保持する。
+- `ErrorRecorder::new(limits: RecordLimits)`：エラーとなった凍結後評価のみを保持する（凍結ヘッダは常に全件記録）。
+- `Recording::to_source() -> String` / `Recording::parse(source: &str) -> Result<Recording, RecordParseError>`：専用 S 式データ形式への書き出しとデータ専用パース（Rin 評価は行わない）。
+- `rin::record::replay(&Recording, &ReplayOptions) -> Result<ReplayReport, ReplayFatalError>`：記録を再生し、各レコードを `ReplayStatus::Matched` / `Mismatched` / `Unreplayable` で報告する。
+
 ソース付き表示はこの API を明示的に呼んだときだけ生成する。`Error.message`、通常の `Display`、C FFI の `RinError.message` / `text` はソースを含まない。
 
 ---
@@ -640,6 +665,12 @@ if (!result.ok) {
 | `bool rin_check(const Rin *rin, const RinValue *val, const RinSchema *schema)` | `val` が `schema` に適合すれば `true` を返す |
 | `bool rin_check_str(const Rin *rin, const RinValue *val, const char *schema_src)` | スキーマ文字列をその場で解析して `val` を検証する |
 
+#### 実行記録コールバック（`rin_set_recorder`）
+
+| 関数 | 動作 |
+|---|---|
+| `bool rin_set_recorder(Rin *rin, const RinRecorderCallbacks *callbacks)` | 実行記録コールバックを設定する（`NULL` で解除）。最初の操作・凍結より前にのみ呼び出せ、`rin_freeze` 後も引き継がれる。コールバック内から同じ `Rin` へ再入してはならない |
+
 ## 3. Rust API と C FFI API の使い分けと対応
 
 ### 3.1 Suz から見た使い分け
@@ -677,6 +708,7 @@ if (!result.ok) {
 | エラー取得 | `rin_last_error(rin)` | `Result<_, ErrorRef<'_>>` / `Result<_, Error>` | C は直前エラーを `Rin` 内に保持 |
 | 評価結果の解放 | 不要（借用ポインタ、`rin_drop` 禁止） | `ValueRef` は借用、`Value` は `Drop` | |
 | 生存バイト数 | （未提供） | `builder.live_bytes` / `machine.live_bytes` | Rust のみ |
+| 実行記録フック | `rin_set_recorder(rin, callbacks)` | `builder.set_recorder(hook)` | 初回操作前のみ設定可・凍結後も引継ぎ |
 
 ### 3.3 値・スキーマ・その他
 

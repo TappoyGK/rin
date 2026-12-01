@@ -83,7 +83,8 @@ impl Runner<'_, '_> {
         if !self.try_charge(s.len()) {
             return self.step_limit_result(span);
         }
-        self.io.write_str(self.pool, s, span)
+        self.io
+            .write_str_with_recorder(self.pool, s, span, self.recorder.as_deref_mut())
     }
 
     /// 文字列を `[value.display]` 形式（引用符・エスケープ付き）でストリーミング出力する。

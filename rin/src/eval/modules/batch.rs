@@ -18,8 +18,58 @@ impl EnvState<'_> {
     /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（所有エラー返却）。
     #[cfg(feature = "std-value")]
     pub(in crate::eval) fn load_modules(&mut self, modules: &[(&str, &str)]) -> Result<(), Error> {
-        self.load_modules_inner(modules)
-            .map_err(|_| self.pool.core.error.to_owned_error())
+        let (start_live_bytes, replay) = self.begin_setup_op(true);
+        let res = self.load_modules_inner(modules);
+        if let Some(mut rec) = self.recorder.take() {
+            let rec_res = match res {
+                Ok(()) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    RVal::Void,
+                    &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::LoadModules { modules },
+                rec_res,
+                true,
+            );
+            self.recorder = Some(rec);
+        }
+        res.map_err(|_| self.pool.core.error.to_owned_error())
+    }
+
+    /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（借用エラー返却・記録付き）。
+    pub(in crate::eval) fn load_modules_ref(
+        &mut self,
+        modules: &[(&str, &str)],
+    ) -> Result<(), ErrorRef<'_>> {
+        let (start_live_bytes, replay) = self.begin_setup_op(false);
+        let res = self.load_modules_inner(modules);
+        if let Some(mut rec) = self.recorder.take() {
+            let rec_res = match res {
+                Ok(()) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    RVal::Void,
+                    &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::LoadModules { modules },
+                rec_res,
+                true,
+            );
+            self.recorder = Some(rec);
+        }
+        match res {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self.pool.core.error.as_ref()),
+        }
     }
 
     /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（システムヒープ不使用）。

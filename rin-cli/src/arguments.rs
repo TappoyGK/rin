@@ -13,6 +13,7 @@ pub enum Command {
     Repl,
     Test,
     Fmt,
+    Replay,
 }
 
 pub enum Action {
@@ -22,6 +23,14 @@ pub enum Action {
     Repl(ReplOptions),
     Execute(Options),
     Format(FmtOptions),
+    Replay(CliReplayOptions),
+}
+
+pub struct CliReplayOptions {
+    pub dump: PathBuf,
+    pub module_paths: Vec<PathBuf>,
+    pub only: Option<usize>,
+    pub allow_hash_mismatch: bool,
 }
 
 pub struct RunOptions {
@@ -64,6 +73,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
         Some("repl") => return parse_repl(args),
         Some("test") => {}
         Some("fmt") => return parse_format(args),
+        Some("replay") => return parse_replay(args),
         _ => return Err(format!("unknown command: {}", first.display())),
     }
     let mut options = Options {
@@ -363,6 +373,78 @@ fn parse_repl(mut args: impl Iterator<Item = OsString>) -> Result<Action, String
     Ok(Action::Repl(ReplOptions {
         module_paths,
         limits,
+    }))
+}
+
+fn parse_replay(mut args: impl Iterator<Item = OsString>) -> Result<Action, String> {
+    let mut dump: Option<PathBuf> = None;
+    let mut module_paths = Vec::new();
+    let mut only: Option<usize> = None;
+    let mut allow_hash_mismatch = false;
+    let mut seen = BTreeSet::new();
+    let mut paths_only = false;
+    let mut help = false;
+
+    while let Some(arg) = args.next() {
+        if !paths_only {
+            match arg.to_str() {
+                Some("--") => {
+                    paths_only = true;
+                    continue;
+                }
+                Some("--help") if !help => {
+                    help = true;
+                    continue;
+                }
+                Some("--allow-hash-mismatch") if !allow_hash_mismatch => {
+                    allow_hash_mismatch = true;
+                    continue;
+                }
+                Some(name @ ("--module-path" | "--only")) => {
+                    if name != "--module-path" && !seen.insert(name.to_string()) {
+                        return Err(format!("duplicate {name} option"));
+                    }
+                    let value = args
+                        .next()
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| format!("expected a value after {name}"))?;
+                    if name == "--module-path" {
+                        module_paths.push(value.into());
+                        continue;
+                    }
+                    let text = value
+                        .to_str()
+                        .ok_or_else(|| format!("expected UTF-8 text after {name}"))?;
+                    let n = count(text)
+                        .filter(|&v| v >= 1)
+                        .ok_or_else(|| format!("invalid record number after --only: {text}"))?;
+                    only = Some(n);
+                    continue;
+                }
+                _ => {}
+            }
+            if arg.as_encoded_bytes().starts_with(b"-") {
+                return Err(format!("invalid or duplicate option: {}", arg.display()));
+            }
+        }
+        if arg.is_empty() {
+            return Err("empty dump path".into());
+        }
+        if dump.is_some() {
+            return Err(format!("unexpected extra argument: {}", arg.display()));
+        }
+        dump = Some(arg.into());
+    }
+
+    if help {
+        return Ok(Action::Help(Some(Command::Replay)));
+    }
+    let dump = dump.ok_or_else(|| format!("missing dump file\n{}", crate::help::REPLAY_USAGE))?;
+    Ok(Action::Replay(CliReplayOptions {
+        dump,
+        module_paths,
+        only,
+        allow_hash_mismatch,
     }))
 }
 

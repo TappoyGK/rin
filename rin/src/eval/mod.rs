@@ -10,6 +10,7 @@ pub(crate) use io::{IoBuffer, IoState, OutputTarget};
 mod machine;
 mod modules;
 mod ops;
+mod record_wire;
 mod runner;
 mod vm;
 
@@ -384,6 +385,7 @@ impl ModuleTable {
 }
 
 pub(super) struct EnvState<'a> {
+    config: Config,
     limits: Limits,
     permissions: Permissions,
     test_env: bool,
@@ -398,6 +400,10 @@ pub(super) struct EnvState<'a> {
     last_result: RVal,
     last_steps_left: usize,
     pub(super) io: IoState<'a>,
+    pub(super) recorder: Option<crate::record::RecordTarget<'a>>,
+    pub(super) has_started: bool,
+    pub(super) live_host_handles: usize,
+    pub(super) setup_resource_verified: bool,
     #[cfg(feature = "std-value")]
     test_failures: Option<crate::test::TestFailureLog>,
 }
@@ -483,6 +489,7 @@ pub(super) struct Runner<'a, 'p> {
     pub(super) added_globals: RawVec<u32>,
     pub(super) stack: ValueStack,
     pub(super) io: &'a mut IoState<'p>,
+    pub(super) recorder: Option<&'a mut crate::record::RecordTarget<'p>>,
     #[cfg(feature = "std-value")]
     pub(super) test_failures: Option<&'a mut crate::test::TestFailureLog>,
 }

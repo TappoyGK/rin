@@ -7,7 +7,8 @@
 | [言語仕様](spec.md) | Rin の文法・型・値・評価規則・資源制限 |
 | [スキーマ仕様](schema.md) | 値検証用スキーマ言語の文法と規則 |
 | [API 仕様](api.md) | Rust API および C FFI API の仕様 |
-| [CLI 仕様](cli.md) | 共通 CLI 規則、`rin run`、`rin repl` |
+| [CLI 仕様](cli.md) | 共通 CLI 規則、`rin run`、`rin repl`、`rin replay` |
+| [実行記録・再生仕様](recording.md) | 実行記録のモデル・再現境界・専用 S 式データ形式・上限・再生検証規則 |
 | [フォーマッタ仕様](fmt.md) | 整形規則・CLI・ASTの保存 |
 | [テストツール仕様](testing.md) | テスト実行・CLI・JSON出力 |
 | [数学関数の決定的な計算手順](math-spec.md) | `sin`・`cos` の手順・定数・テスト値（Suz との共有正本） |

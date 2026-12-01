@@ -110,6 +110,8 @@ impl EnvState<'_> {
         &mut self,
         type_expr: &str,
     ) -> Result<crate::TypeHandle, ErrorRef<'_>> {
+        self.has_started = true;
+        self.setup_resource_verified = false;
         let mark = self.pool.work.mark(&self.pool.core);
         let type_snap = self.type_env.snapshot();
         let res = (|| {
@@ -155,36 +157,69 @@ impl EnvState<'_> {
         ty: crate::TypeHandle,
         val: Val,
     ) -> Result<(), ErrorRef<'_>> {
+        let (start_live_bytes, replay) = self.begin_setup_op(false);
+        let res = self.bind_typed_val_inner(name, ty, val);
+        if let Some(mut rec) = self.recorder.take() {
+            let rec_res = match res {
+                Ok(()) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    RVal::Void,
+                    &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::Bind {
+                    name,
+                    type_expr: self.record_type_for_handle(ty),
+                    value: crate::record::RecordValueRef::Pool(ValueRef::new(val.0, &self.pool)),
+                },
+                rec_res,
+                false,
+            );
+            self.recorder = Some(rec);
+        }
+        match res {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self.pool.core.error.as_ref()),
+        }
+    }
+
+    pub(super) fn bind_typed_val_inner(
+        &mut self,
+        name: &str,
+        ty: crate::TypeHandle,
+        val: Val,
+    ) -> Result<(), ErrRecorded> {
         if crate::lexer::is_keyword(name) {
-            self.pool.core.err_fmt(
+            return Err(self.pool.core.err_fmt(
                 "src.keywords",
                 ErrorKind::Runtime,
                 Span::default(),
                 format_args!("cannot bind reserved keyword '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
+            ));
         }
         if !self.type_env.is_valid_handle(ty) {
-            self.pool.core.err_str(
+            return Err(self.pool.core.err_str(
                 "type.boundary",
                 ErrorKind::Runtime,
                 Span::default(),
                 "invalid type handle",
-            );
-            return Err(self.pool.core.error.as_ref());
+            ));
         }
         let Some(id) = self.syms.intern(&mut self.pool, name) else {
-            self.pool.core.err_str(
+            return Err(self.pool.core.err_str(
                 "eval.limits",
                 ErrorKind::TooMuchMemory,
                 Span::default(),
                 "memory limit exceeded",
-            );
-            return Err(self.pool.core.error.as_ref());
+            ));
         };
         if self.globals.get(id).is_some() {
             self.record_bind_conflict(name);
-            return Err(self.pool.core.error.as_ref());
+            return Err(ErrRecorded);
         }
         let mark = self.pool.work.mark(&self.pool.core);
         let check_res = check_rval_against_type(
@@ -195,9 +230,7 @@ impl EnvState<'_> {
             Span::default(),
         );
         self.pool.work.rewind(&mut self.pool.core, mark);
-        if check_res.is_err() {
-            return Err(self.pool.core.error.as_ref());
-        }
+        check_res?;
         let type_snap = self.type_env.snapshot();
         if self
             .type_env
@@ -214,15 +247,15 @@ impl EnvState<'_> {
             .is_err()
         {
             self.type_env.rollback(type_snap);
-            return Err(self.pool.core.error.as_ref());
+            return Err(ErrRecorded);
         }
         self.pool.retain_val(val.0);
         match self.globals.set(&mut self.pool, id, val.0, Span::default()) {
             Ok(_) => Ok(()),
-            Err(_) => {
+            Err(e) => {
                 self.type_env.rollback(type_snap);
                 self.pool.release_val(val.0);
-                Err(self.pool.core.error.as_ref())
+                Err(e)
             }
         }
     }
@@ -233,27 +266,56 @@ impl EnvState<'_> {
         type_expr: &str,
         val: Val,
     ) -> Result<(), ErrorRef<'_>> {
+        let (start_live_bytes, replay) = self.begin_setup_op(false);
+        let res = self.bind_val_inner(name, type_expr, val);
+        if let Some(mut rec) = self.recorder.take() {
+            let rec_res = match res {
+                Ok(()) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    RVal::Void,
+                    &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::Bind {
+                    name,
+                    type_expr: crate::record::RecordTypeRef::Str(type_expr),
+                    value: crate::record::RecordValueRef::Pool(ValueRef::new(val.0, &self.pool)),
+                },
+                rec_res,
+                false,
+            );
+            self.recorder = Some(rec);
+        }
+        match res {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self.pool.core.error.as_ref()),
+        }
+    }
+
+    fn bind_val_inner(&mut self, name: &str, type_expr: &str, val: Val) -> Result<(), ErrRecorded> {
         if crate::lexer::is_keyword(name) {
-            self.pool.core.err_fmt(
+            return Err(self.pool.core.err_fmt(
                 "src.keywords",
                 ErrorKind::Runtime,
                 Span::default(),
                 format_args!("cannot bind reserved keyword '{name}'"),
-            );
-            return Err(self.pool.core.error.as_ref());
+            ));
         }
         let Some(id) = self.syms.intern(&mut self.pool, name) else {
-            self.pool.core.err_str(
+            return Err(self.pool.core.err_str(
                 "eval.limits",
                 ErrorKind::TooMuchMemory,
                 Span::default(),
                 "memory limit exceeded",
-            );
-            return Err(self.pool.core.error.as_ref());
+            ));
         };
         if self.globals.get(id).is_some() {
             self.record_bind_conflict(name);
-            return Err(self.pool.core.error.as_ref());
+            return Err(ErrRecorded);
         }
         let mark = self.pool.work.mark(&self.pool.core);
         let type_snap = self.type_env.snapshot();
@@ -277,10 +339,10 @@ impl EnvState<'_> {
             Ok::<_, ErrRecorded>(tid)
         })() {
             Ok::<_, ErrRecorded>(tid) => tid,
-            Err(_) => {
+            Err(e) => {
                 self.type_env.rollback(type_snap);
                 self.pool.work.rewind(&mut self.pool.core, mark);
-                return Err(self.pool.core.error.as_ref());
+                return Err(e);
             }
         };
         self.pool.work.rewind(&mut self.pool.core, mark);
@@ -299,82 +361,101 @@ impl EnvState<'_> {
             .is_err()
         {
             self.type_env.rollback(type_snap);
-            return Err(self.pool.core.error.as_ref());
+            return Err(ErrRecorded);
         }
         self.pool.retain_val(val.0);
         match self.globals.set(&mut self.pool, id, val.0, Span::default()) {
             Ok(_) => Ok(()),
-            Err(_) => {
+            Err(e) => {
                 self.type_env.rollback(type_snap);
                 self.pool.release_val(val.0);
-                Err(self.pool.core.error.as_ref())
+                Err(e)
             }
         }
     }
 
     pub(super) fn eval_building_ref(&mut self, source: &str) -> Result<ValueRef<'_>, ErrorRef<'_>> {
+        let (start_live_bytes, replay) = self.begin_setup_op(false);
         self.clear_last_result();
         self.io.reset_output(&mut self.pool);
         let mark = self.pool.work.mark(&self.pool.core);
-        let exprs =
-            match parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false) {
-                Ok(e) => e,
-                Err(_) => {
-                    self.pool.work.rewind(&mut self.pool.core, mark);
-                    return Err(self.pool.core.error.as_ref());
-                }
-            };
-        if self
-            .ensure_builtin_modules_for_exprs(exprs.as_slice())
-            .is_err()
-        {
-            self.pool.work.rewind(&mut self.pool.core, mark);
-            return Err(self.pool.core.error.as_ref());
-        }
-        let type_snap = self.type_env.snapshot();
         let res = (|| {
-            check_program_work(
-                exprs.as_slice(),
-                &mut self.type_env,
-                &mut self.pool.perm,
-                &mut self.pool.work,
-                &mut self.pool.core,
-                CheckOptions {
-                    frozen: false,
-                    strict_defn_annotations: true,
-                    module_name: None,
-                    test_mode: false,
-                    commit: true,
-                    extra_bindings: &[],
-                    extra_binding_exprs: &[],
-                },
-            )?;
-            let chunk = compile_program(
-                exprs.as_slice(),
-                None,
-                &mut self.syms,
-                &mut self.pool,
-                &self.globals,
-                false,
-            )?;
-            self.reserve_global_sigs_for_exprs(exprs.as_slice())?;
-            let (val, steps_left) = {
-                let mut runner = self.runner(None, false);
-                let v = runner.run_top_chunk(&chunk)?;
-                (v, runner.steps_left)
-            };
-            self.last_steps_left = steps_left;
-            self.populate_global_sigs_for_exprs(exprs.as_slice());
-            Ok::<_, ErrRecorded>(val)
+            let exprs =
+                parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
+            self.ensure_builtin_modules_for_exprs(exprs.as_slice())?;
+            let type_snap = self.type_env.snapshot();
+            let inner = (|| {
+                check_program_work(
+                    exprs.as_slice(),
+                    &mut self.type_env,
+                    &mut self.pool.perm,
+                    &mut self.pool.work,
+                    &mut self.pool.core,
+                    CheckOptions {
+                        frozen: false,
+                        strict_defn_annotations: true,
+                        module_name: None,
+                        test_mode: false,
+                        commit: true,
+                        extra_bindings: &[],
+                        extra_binding_exprs: &[],
+                    },
+                )?;
+                let chunk = compile_program(
+                    exprs.as_slice(),
+                    None,
+                    &mut self.syms,
+                    &mut self.pool,
+                    &self.globals,
+                    false,
+                )?;
+                self.reserve_global_sigs_for_exprs(exprs.as_slice())?;
+                let (val, steps_left) = {
+                    let mut runner = self.runner(None, false);
+                    let v = runner.run_top_chunk(&chunk)?;
+                    (v, runner.steps_left)
+                };
+                self.last_steps_left = steps_left;
+                self.populate_global_sigs_for_exprs(exprs.as_slice());
+                Ok::<_, ErrRecorded>(val)
+            })();
+            if inner.is_err() {
+                self.type_env.rollback(type_snap);
+            }
+            inner
         })();
         self.pool.work.rewind(&mut self.pool.core, mark);
         match res {
             Ok(v) => {
                 self.set_last_result(v);
+                if let Some(mut rec) = self.recorder.take() {
+                    self.notify_setup_op(
+                        &mut rec,
+                        start_live_bytes,
+                        replay,
+                        crate::record::SetupOpKindRef::Eval { source },
+                        Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                            self.last_result,
+                            &self.pool,
+                        ))),
+                        true,
+                    );
+                    self.recorder = Some(rec);
+                }
                 Ok(ValueRef::new(self.last_result, &self.pool))
             }
             Err(_) => {
-                self.type_env.rollback(type_snap);
+                if let Some(mut rec) = self.recorder.take() {
+                    self.notify_setup_op(
+                        &mut rec,
+                        start_live_bytes,
+                        replay,
+                        crate::record::SetupOpKindRef::Eval { source },
+                        Err(self.pool.core.error.as_ref()),
+                        true,
+                    );
+                    self.recorder = Some(rec);
+                }
                 Err(self.pool.core.error.as_ref())
             }
         }
@@ -429,6 +510,7 @@ impl EnvState<'_> {
         source: &str,
         bindings: &[(&str, &str, Val)],
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
+        let (start_live_bytes, replay) = self.begin_frozen_op(false);
         self.clear_last_result();
         self.io.reset_output(&mut self.pool);
         let outer_mark = self.pool.work.mark(&self.pool.core);
@@ -438,9 +520,54 @@ impl EnvState<'_> {
         match res {
             Ok(v) => {
                 self.set_last_result(v);
+                if let Some(mut rec) = self.recorder.take() {
+                    let kind = if bindings.is_empty() {
+                        crate::record::EvalOpKindRef::Eval { source }
+                    } else {
+                        crate::record::EvalOpKindRef::EvalWith {
+                            source,
+                            bindings: crate::record::RecordBindingsRef::from_vals(
+                                bindings, &self.pool,
+                            ),
+                        }
+                    };
+                    self.notify_eval_record(
+                        &mut rec,
+                        start_live_bytes,
+                        replay,
+                        kind,
+                        Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                            self.last_result,
+                            &self.pool,
+                        ))),
+                    );
+                    self.recorder = Some(rec);
+                }
                 Ok(ValueRef::new(self.last_result, &self.pool))
             }
-            Err(_) => Err(self.pool.core.error.as_ref()),
+            Err(_) => {
+                if let Some(mut rec) = self.recorder.take() {
+                    let kind = if bindings.is_empty() {
+                        crate::record::EvalOpKindRef::Eval { source }
+                    } else {
+                        crate::record::EvalOpKindRef::EvalWith {
+                            source,
+                            bindings: crate::record::RecordBindingsRef::from_vals(
+                                bindings, &self.pool,
+                            ),
+                        }
+                    };
+                    self.notify_eval_record(
+                        &mut rec,
+                        start_live_bytes,
+                        replay,
+                        kind,
+                        Err(self.pool.core.error.as_ref()),
+                    );
+                    self.recorder = Some(rec);
+                }
+                Err(self.pool.core.error.as_ref())
+            }
         }
     }
 
@@ -581,19 +708,78 @@ impl EnvState<'_> {
         source: &str,
         bindings: &[(&str, crate::TypeHandle, Val)],
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
+        let (start_live_bytes, replay) = self.begin_frozen_op(false);
+        let res = self.eval_frozen_typed_raw(source, bindings);
+        match res {
+            Ok(v) => {
+                self.set_last_result(v);
+                if let Some(mut rec) = self.recorder.take() {
+                    let kind = if bindings.is_empty() {
+                        crate::record::EvalOpKindRef::Eval { source }
+                    } else {
+                        crate::record::EvalOpKindRef::EvalWith {
+                            source,
+                            bindings: crate::record::RecordBindingsRef::from_typed_vals(
+                                bindings,
+                                &self.type_env,
+                                &self.pool,
+                            ),
+                        }
+                    };
+                    self.notify_eval_record(
+                        &mut rec,
+                        start_live_bytes,
+                        replay,
+                        kind,
+                        Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                            self.last_result,
+                            &self.pool,
+                        ))),
+                    );
+                    self.recorder = Some(rec);
+                }
+                Ok(ValueRef::new(self.last_result, &self.pool))
+            }
+            Err(_) => {
+                if let Some(mut rec) = self.recorder.take() {
+                    let kind = if bindings.is_empty() {
+                        crate::record::EvalOpKindRef::Eval { source }
+                    } else {
+                        crate::record::EvalOpKindRef::EvalWith {
+                            source,
+                            bindings: crate::record::RecordBindingsRef::from_typed_vals(
+                                bindings,
+                                &self.type_env,
+                                &self.pool,
+                            ),
+                        }
+                    };
+                    self.notify_eval_record(
+                        &mut rec,
+                        start_live_bytes,
+                        replay,
+                        kind,
+                        Err(self.pool.core.error.as_ref()),
+                    );
+                    self.recorder = Some(rec);
+                }
+                Err(self.pool.core.error.as_ref())
+            }
+        }
+    }
+
+    pub(super) fn eval_frozen_typed_raw(
+        &mut self,
+        source: &str,
+        bindings: &[(&str, crate::TypeHandle, Val)],
+    ) -> Result<RVal, ErrRecorded> {
         self.clear_last_result();
         self.io.reset_output(&mut self.pool);
         let outer_mark = self.pool.work.mark(&self.pool.core);
         let res = self.eval_frozen_typed_vals_inner(source, bindings);
         self.syms.clear_temp();
         self.pool.work.rewind(&mut self.pool.core, outer_mark);
-        match res {
-            Ok(v) => {
-                self.set_last_result(v);
-                Ok(ValueRef::new(self.last_result, &self.pool))
-            }
-            Err(_) => Err(self.pool.core.error.as_ref()),
-        }
+        res
     }
 
     fn eval_frozen_typed_vals_inner(
@@ -706,6 +892,49 @@ impl EnvState<'_> {
         args: &[Val],
         frozen: bool,
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
+        let rec_start = if frozen {
+            Some(self.begin_frozen_op(false))
+        } else {
+            None
+        };
+        let res = self.call_vals_raw(fn_name, args, frozen);
+        if let Ok(v) = res {
+            self.set_last_result(v);
+        }
+        if let Some((start_live_bytes, replay)) = rec_start
+            && let Some(mut rec) = self.recorder.take()
+        {
+            let rec_res = match res {
+                Ok(_) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    self.last_result,
+                    &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_eval_record(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::EvalOpKindRef::Call {
+                    func: fn_name,
+                    args: crate::record::RecordArgsRef::from_vals(args, &self.pool),
+                },
+                rec_res,
+            );
+            self.recorder = Some(rec);
+        }
+        match res {
+            Ok(_) => Ok(ValueRef::new(self.last_result, &self.pool)),
+            Err(_) => Err(self.pool.core.error.as_ref()),
+        }
+    }
+
+    fn call_vals_raw(
+        &mut self,
+        fn_name: &str,
+        args: &[Val],
+        frozen: bool,
+    ) -> Result<RVal, ErrRecorded> {
         self.clear_last_result();
         self.io.reset_output(&mut self.pool);
         let Some((sym_id, callee)) = self
@@ -720,7 +949,7 @@ impl EnvState<'_> {
                     .begin_msg("expr.name", ErrorKind::Runtime, Span::default());
             let _ = write!(out, "unknown function '{fn_name}'");
             write_suggest(out, fn_name, global_bound_names(&self.syms, &self.globals));
-            return Err(self.pool.core.error.as_ref());
+            return Err(ErrRecorded);
         };
         let fn_sig = self.global_fn_sig(sym_id).or_else(|| {
             if matches!(callee, RVal::Builtin(_)) {
@@ -730,7 +959,7 @@ impl EnvState<'_> {
                 .lookup_root_val(fn_name)
                 .and_then(|vb| vb.fn_sig)
         });
-        self.call_rval_vals_ref(callee, fn_sig, args, frozen)
+        self.call_rval_vals_raw(callee, fn_sig, args, frozen)
     }
 
     pub(super) fn call_in_vals_ref(
@@ -740,6 +969,51 @@ impl EnvState<'_> {
         args: &[Val],
         frozen: bool,
     ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
+        let rec_start = if frozen {
+            Some(self.begin_frozen_op(false))
+        } else {
+            None
+        };
+        let res = self.call_in_vals_raw(mod_name, fn_name, args, frozen);
+        if let Ok(v) = res {
+            self.set_last_result(v);
+        }
+        if let Some((start_live_bytes, replay)) = rec_start
+            && let Some(mut rec) = self.recorder.take()
+        {
+            let rec_res = match res {
+                Ok(_) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    self.last_result,
+                    &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_eval_record(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::EvalOpKindRef::CallIn {
+                    module: mod_name,
+                    func: fn_name,
+                    args: crate::record::RecordArgsRef::from_vals(args, &self.pool),
+                },
+                rec_res,
+            );
+            self.recorder = Some(rec);
+        }
+        match res {
+            Ok(_) => Ok(ValueRef::new(self.last_result, &self.pool)),
+            Err(_) => Err(self.pool.core.error.as_ref()),
+        }
+    }
+
+    fn call_in_vals_raw(
+        &mut self,
+        mod_name: &str,
+        fn_name: &str,
+        args: &[Val],
+        frozen: bool,
+    ) -> Result<RVal, ErrRecorded> {
         self.clear_last_result();
         self.io.reset_output(&mut self.pool);
         let Some(RVal::Obj(mod_id)) = self.modules.get_val(mod_name) else {
@@ -752,9 +1026,9 @@ impl EnvState<'_> {
                     );
                     let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
                     write_available(out, "exports", BuiltinId::CORE_ALL.iter().map(|b| b.name()));
-                    return Err(self.pool.core.error.as_ref());
+                    return Err(ErrRecorded);
                 };
-                return self.call_rval_vals_ref(RVal::Builtin(bid), None, args, frozen);
+                return self.call_rval_vals_raw(RVal::Builtin(bid), None, args, frozen);
             }
             if mod_name == "rin:math" {
                 let Some(exp) = lookup_rin_math_export(fn_name) else {
@@ -765,17 +1039,17 @@ impl EnvState<'_> {
                     );
                     let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
                     write_available(out, "exports", RIN_MATH_EXPORT_NAMES.into_iter());
-                    return Err(self.pool.core.error.as_ref());
+                    return Err(ErrRecorded);
                 };
                 return match exp {
-                    RinMathExport::Fn(bid) => self.call_rval_vals_ref(
+                    RinMathExport::Fn(bid) => self.call_rval_vals_raw(
                         RVal::Builtin(bid),
                         Some(math_unary_fn_sig()),
                         args,
                         frozen,
                     ),
                     RinMathExport::ConstF64(v) => {
-                        self.call_rval_vals_ref(RVal::Float(v), None, args, frozen)
+                        self.call_rval_vals_raw(RVal::Float(v), None, args, frozen)
                     }
                 };
             }
@@ -788,9 +1062,9 @@ impl EnvState<'_> {
                     );
                     let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
                     write_available(out, "exports", RIN_TEXT_EXPORT_NAMES.into_iter());
-                    return Err(self.pool.core.error.as_ref());
+                    return Err(ErrRecorded);
                 };
-                return self.call_rval_vals_ref(RVal::Builtin(bid), None, args, frozen);
+                return self.call_rval_vals_raw(RVal::Builtin(bid), None, args, frozen);
             }
             if is_test_builtin_module(mod_name) {
                 if !self.test_env {
@@ -803,7 +1077,7 @@ impl EnvState<'_> {
                         out,
                         "`{mod_name}.{fn_name}` is only available in the test environment"
                     );
-                    return Err(self.pool.core.error.as_ref());
+                    return Err(ErrRecorded);
                 }
                 let Some(bid) = lookup_rin_test_export(fn_name) else {
                     let out = self.pool.core.error.begin_msg(
@@ -813,9 +1087,9 @@ impl EnvState<'_> {
                     );
                     let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
                     write_available(out, "exports", RIN_TEST_EXPORT_NAMES.into_iter());
-                    return Err(self.pool.core.error.as_ref());
+                    return Err(ErrRecorded);
                 };
-                return self.call_rval_vals_ref(RVal::Builtin(bid), None, args, frozen);
+                return self.call_rval_vals_raw(RVal::Builtin(bid), None, args, frozen);
             }
             if let Some(perm) = builtin_module_permission(mod_name) {
                 if !self.permissions.is_enabled(perm) {
@@ -828,12 +1102,12 @@ impl EnvState<'_> {
                         out,
                         "`{mod_name}.{fn_name}` belongs to `{mod_name}`, which is not enabled in this environment"
                     );
-                    return Err(self.pool.core.error.as_ref());
+                    return Err(ErrRecorded);
                 }
                 match perm {
                     Permission::Io => {
                         if let Some(bid) = lookup_rin_io_export(fn_name) {
-                            return self.call_rval_vals_ref(RVal::Builtin(bid), None, args, frozen);
+                            return self.call_rval_vals_raw(RVal::Builtin(bid), None, args, frozen);
                         }
                         let out = self.pool.core.error.begin_msg(
                             "expr.module",
@@ -842,7 +1116,7 @@ impl EnvState<'_> {
                         );
                         let _ = write!(out, "module '{mod_name}' has no export '{fn_name}'");
                         write_available(out, "exports", RIN_IO_EXPORT_NAMES.into_iter());
-                        return Err(self.pool.core.error.as_ref());
+                        return Err(ErrRecorded);
                     }
                 }
             }
@@ -858,7 +1132,7 @@ impl EnvState<'_> {
                 self.modules
                     .loaded_names_with_permissions(self.permissions, self.test_env),
             );
-            return Err(self.pool.core.error.as_ref());
+            return Err(ErrRecorded);
         };
         let Obj::Module { exports, .. } = *self.pool.get(mod_id) else {
             unreachable!();
@@ -875,46 +1149,41 @@ impl EnvState<'_> {
                 "exports",
                 exports.as_slice().iter().map(|e| e.name.as_str()),
             );
-            return Err(self.pool.core.error.as_ref());
+            return Err(ErrRecorded);
         };
         let fn_sig = self.type_env.lookup_module(mod_name).and_then(|(_, menv)| {
             menv.exports_vals
                 .get_by(fnv1a_bytes(fn_name.as_bytes()), |k| k.as_str() == fn_name)
                 .and_then(|vb| vb.fn_sig)
         });
-        self.call_rval_vals_ref(callee, fn_sig, args, frozen)
+        self.call_rval_vals_raw(callee, fn_sig, args, frozen)
     }
 
-    fn call_rval_vals_ref(
+    fn call_rval_vals_raw(
         &mut self,
         callee: RVal,
         fn_sig: Option<FnSig>,
         args: &[Val],
         frozen: bool,
-    ) -> Result<ValueRef<'_>, ErrorRef<'_>> {
+    ) -> Result<RVal, ErrRecorded> {
         if let Some(sig) = fn_sig {
             let params = sig.params.as_slice();
             if params.len() != args.len() {
-                self.pool.core.err_str(
+                return Err(self.pool.core.err_str(
                     "type.boundary",
                     ErrorKind::Runtime,
                     Span::default(),
                     "wrong number of arguments",
-                );
-                return Err(self.pool.core.error.as_ref());
+                ));
             }
             for (arg, &(_, pty)) in args.iter().zip(params) {
-                if check_rval_against_type(
+                check_rval_against_type(
                     arg.0,
                     pty,
                     &self.type_env,
                     &mut self.pool,
                     Span::default(),
-                )
-                .is_err()
-                {
-                    return Err(self.pool.core.error.as_ref());
-                }
+                )?;
             }
         }
         let mark = self.pool.work.mark(&self.pool.core);
@@ -925,13 +1194,7 @@ impl EnvState<'_> {
                 .is_none()
             {
                 self.pool.work.rewind(&mut self.pool.core, mark);
-                self.pool.core.err_str(
-                    "eval.limits",
-                    ErrorKind::TooMuchMemory,
-                    Span::default(),
-                    "memory limit exceeded",
-                );
-                return Err(self.pool.core.error.as_ref());
+                return Err(self.pool.core.err_oom(Span::default()));
             }
         }
         for &v in r_args.as_slice() {
@@ -948,13 +1211,7 @@ impl EnvState<'_> {
             res
         };
         self.pool.work.rewind(&mut self.pool.core, mark);
-        match res {
-            Ok(v) => {
-                self.set_last_result(v);
-                Ok(ValueRef::new(self.last_result, &self.pool))
-            }
-            Err(_) => Err(self.pool.core.error.as_ref()),
-        }
+        res
     }
 }
 
@@ -1168,16 +1425,38 @@ impl TypeArg for crate::TypeHandle {
         name: &str,
         value: &crate::Value,
     ) -> Result<(), crate::Error> {
-        let imported = match builder.inner.pool.import(value, Span::default()) {
-            Ok(v) => Val(v),
-            Err(_) => return Err(builder.inner.pool.core.error.to_owned_error()),
+        let (start_live_bytes, replay) = builder.inner.begin_setup_op(false);
+        let res = match builder.inner.pool.import(value, Span::default()) {
+            Ok(v) => {
+                let r = builder.inner.bind_typed_val_inner(name, self, Val(v));
+                builder.inner.pool.release_val(v);
+                r
+            }
+            Err(e) => Err(e),
         };
-        let res = builder
-            .inner
-            .bind_typed_val(name, self, imported)
-            .map_err(|e| e.to_error());
-        builder.inner.pool.release_val(imported.0);
-        res
+        if let Some(mut rec) = builder.inner.recorder.take() {
+            let rec_res = match res {
+                Ok(()) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    RVal::Void,
+                    &builder.inner.pool,
+                ))),
+                Err(_) => Err(builder.inner.pool.core.error.as_ref()),
+            };
+            builder.inner.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::Bind {
+                    name,
+                    type_expr: builder.inner.record_type_for_handle(self),
+                    value: crate::record::RecordValueRef::Owned(value),
+                },
+                rec_res,
+                false,
+            );
+            builder.inner.recorder = Some(rec);
+        }
+        res.map_err(|_| builder.inner.pool.core.error.to_owned_error())
     }
 
     #[cfg(feature = "std-value")]
@@ -1187,38 +1466,72 @@ impl TypeArg for crate::TypeHandle {
         source: &str,
         bindings: &[(&str, Self, crate::Value)],
     ) -> Result<crate::Value, crate::Error> {
+        let (start_live_bytes, replay) = machine.inner.begin_frozen_op(false);
         let mut imported: Vec<(&str, crate::TypeHandle, Val)> = Vec::with_capacity(bindings.len());
+        let mut import_err = false;
         for (name, ty, val) in bindings {
             match machine.inner.pool.import(val, Span::default()) {
                 Ok(rv) => imported.push((*name, *ty, Val(rv))),
                 Err(_) => {
-                    let err = machine.inner.pool.core.error.to_owned_error();
-                    for (_, _, v) in imported {
+                    for (_, _, v) in imported.drain(..) {
                         machine.inner.pool.release_val(v.0);
                     }
                     for (bname, _, _) in bindings {
                         if crate::lexer::is_keyword(bname) {
-                            return Err(crate::Error::new(
+                            let _ = machine.inner.pool.core.err_fmt(
                                 "src.keywords",
                                 ErrorKind::Runtime,
                                 Span::default(),
-                                format!("cannot bind reserved keyword '{bname}'"),
-                            ));
+                                format_args!("cannot bind reserved keyword '{bname}'"),
+                            );
+                            break;
                         }
                     }
-                    return Err(err);
+                    import_err = true;
+                    break;
                 }
             }
         }
-        let res = machine
-            .inner
-            .eval_frozen_typed_ref(source, &imported)
-            .map(|vr| vr.to_value())
-            .map_err(|e| e.to_error());
-        for (_, _, v) in imported {
-            machine.inner.pool.release_val(v.0);
+        let res = if import_err {
+            Err(ErrRecorded)
+        } else {
+            let r = machine.inner.eval_frozen_typed_raw(source, &imported);
+            for (_, _, v) in imported {
+                machine.inner.pool.release_val(v.0);
+            }
+            r
+        };
+        if let Some(mut rec) = machine.inner.recorder.take() {
+            let rec_res = match res {
+                Ok(v) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    v,
+                    &machine.inner.pool,
+                ))),
+                Err(_) => Err(machine.inner.pool.core.error.as_ref()),
+            };
+            let kind = if bindings.is_empty() {
+                crate::record::EvalOpKindRef::Eval { source }
+            } else {
+                crate::record::EvalOpKindRef::EvalWith {
+                    source,
+                    bindings: crate::record::RecordBindingsRef::from_typed_owned(
+                        bindings,
+                        &machine.inner.type_env,
+                    ),
+                }
+            };
+            machine
+                .inner
+                .notify_eval_record(&mut rec, start_live_bytes, replay, kind, rec_res);
+            machine.inner.recorder = Some(rec);
         }
-        res
+        let last = match res {
+            Ok(v) => v,
+            Err(_) => return Err(machine.inner.pool.core.error.to_owned_error()),
+        };
+        let exported = machine.inner.pool.export(last);
+        machine.inner.pool.release_val(last);
+        Ok(exported)
     }
 }
 
@@ -1260,18 +1573,12 @@ impl Builder<'_> {
 
     /// モジュールを読み込み、失敗時は借用エラー [`ErrorRef`] を返す。
     pub fn load_module_ref(&mut self, name: &str, source: &str) -> Result<(), ErrorRef<'_>> {
-        match self.inner.load_module_inner(name, source) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self.inner.pool.core.error.as_ref()),
-        }
+        self.inner.load_module_ref(name, source)
     }
 
     /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする（システムヒープ不使用）。
     pub fn load_modules_ref(&mut self, modules: &[(&str, &str)]) -> Result<(), ErrorRef<'_>> {
-        match self.inner.load_modules_inner(modules) {
-            Ok(()) => Ok(()),
-            Err(_) => Err(self.inner.pool.core.error.as_ref()),
-        }
+        self.inner.load_modules_ref(modules)
     }
 
     /// 読み込み段階で評価し、結果の借用ビュー [`ValueRef`] を返す（システムヒープ不使用）。

@@ -171,12 +171,13 @@ impl<'a> IoState<'a> {
         self.output.clear_and_free(pool);
     }
 
-    /// 現在の出力先（捕捉バッファ → シンク → 出力バッファ）へ有効な UTF-8 文字列を書き出す。
-    pub(crate) fn write_str(
+    /// シンク方式時の記録フック通知付きで有効な UTF-8 文字列を書き出す。
+    pub(crate) fn write_str_with_recorder(
         &mut self,
         pool: &mut Pool<'_>,
         s: &str,
         span: Span,
+        recorder: Option<&mut crate::record::RecordTarget<'_>>,
     ) -> Result<(), ErrRecorded> {
         if s.is_empty() {
             return Ok(());
@@ -186,6 +187,9 @@ impl<'a> IoState<'a> {
         }
         if let Some(sink) = self.sink.as_mut() {
             sink.write(s.as_bytes());
+            if let Some(rec) = recorder {
+                rec.on_output_chunk(s.as_bytes());
+            }
             return Ok(());
         }
         self.output.append_str(pool, s, span)

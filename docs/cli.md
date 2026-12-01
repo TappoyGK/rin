@@ -1,6 +1,6 @@
 # CLI 仕様（`rin`）
 
-`rin` CLI は、スクリプト実行（`rin run`）、対話評価（`rin repl`）、テスト実行（`rin test`）、ソース整形（`rin fmt`）を提供する。`rin test` 固有の規則は [テストツール仕様](testing.md)、`rin fmt` 固有の規則は [フォーマッタ仕様](fmt.md) を正本とする。
+`rin` CLI は、スクリプト実行（`rin run`）、対話評価（`rin repl`）、テスト実行（`rin test`）、ソース整形（`rin fmt`）、実行記録の再生検証（`rin replay`）を提供する。`rin test` 固有の規則は [テストツール仕様](testing.md)、`rin fmt` 固有の規則は [フォーマッタ仕様](fmt.md)、実行記録フォーマット・再生検証規則の正本は [実行記録・再生仕様](recording.md) を参照する。
 
 ## 1. 共通 CLI 規則
 
@@ -11,6 +11,7 @@ rin run [OPTIONS] SCRIPT [-- ARGS...]
 rin repl [OPTIONS]
 rin test [OPTIONS] [PATH...]
 rin fmt [OPTIONS] [PATH...]
+rin replay [OPTIONS] DUMP
 rin --help
 rin --version
 ```
@@ -115,3 +116,27 @@ rin repl [OPTIONS]
 | `:args ["--count=3" "a b" ""]` / `:args []` | `(io.args)` を設定する（失敗時は以前の入力を維持）。 |
 | `:help` | メタコマンドと権限（`rin:io` 有効）の案内を表示する。 |
 | `:quit` | REPL を終了コード `0` で終了する。 |
+
+## 5. `rin replay`
+
+```console
+rin replay [OPTIONS] DUMP
+```
+
+| 引数 | 動作 |
+|---|---|
+| `DUMP` | 専用 S 式データ形式の実行記録ファイルパス（1 つ必須）。 |
+| `--module-path DIR` | 埋め込みソースのないモジュールを探索するディレクトリ（複数回指定可）。 |
+| `--only N` | 1 始まりの連番 `#N` の評価レコードのみを再生・検証する。 |
+| `--allow-hash-mismatch` | モジュールソースの SHA-256 不一致時にエラー終了せず続行する（レポートへ注記）。 |
+| `--` | 残りの引数を `DUMP` パスとして扱う。 |
+
+### 出力と終了コード
+
+- 再生対象のプログラム出力は記録時の `output-mode`（`buffer` / `sink`）と同じ方式で内部回収して比較し、CLI の標準出力へ生出力を混ぜない。
+- 記録時と現在の `rin` バージョンが異なる場合、または `--allow-hash-mismatch` で不一致を許容した場合は、元の完全再現と区別する注記をレポートへ出力する。
+- 各対象レコードを `MATCHED` / `MISMATCHED` / `UNREPLAYABLE`（理由付き）で報告し、集計行を出力する。
+- 終了コード：
+  - `0`：対象レコードがすべて `MATCHED`（期待エラーの完全再現を含む）。
+  - `1`：1 件以上の `MISMATCHED` または `UNREPLAYABLE` がある。
+  - `2`：引数不正・ファイル読み取りエラー・記録パースエラー・未対応フォーマットバージョン・モジュール未発見・既定の SHA-256 不一致・`--only N` の対象不在。

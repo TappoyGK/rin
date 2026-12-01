@@ -18,6 +18,7 @@ mod mem;
 mod parser;
 mod permissions;
 mod pool;
+pub mod record;
 #[cfg(feature = "std-value")]
 pub mod schema;
 #[cfg(feature = "std-value")]
