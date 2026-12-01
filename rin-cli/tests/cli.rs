@@ -644,3 +644,124 @@ big
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout), "5000\n");
 }
+
+#[test]
+fn replay_cli_matched_mismatched_unreplayable_and_options() {
+    let f = Fixture::new();
+
+    // --help は終了コード 0
+    let help = f.run(&["replay", "--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: rin replay"));
+
+    // 記録を生成（rin:io 出力とモジュール読み込みを含む）
+    let mut rec = rin::record::RingRecorder::with_defaults();
+    {
+        let mut alloc = rin::HeapAllocator;
+        let cfg = rin::Config {
+            permissions: rin::Permissions::none().enable(rin::Permission::Io),
+            ..rin::Config::default()
+        };
+        let mut b = rin::Builder::new(cfg, &mut alloc);
+        b.set_recorder(Some(&mut rec)).unwrap();
+        b.load_module(
+            "app/util",
+            "(defn inc ((x i64)) -> i64 (+ x 1)) (export inc)",
+        )
+        .unwrap();
+        b.eval("(import rin:io) (import app/util)").unwrap();
+        let mut m = b.freeze().unwrap();
+        let _ = m
+            .eval("(io.println \"SECRET_RAW_STDOUT\") (util.inc 41)")
+            .unwrap();
+        let _ = m.take_output();
+        let _ = m.eval("(/ 1 0)");
+        // 3 件目は非所有経路（Unreplayable）
+        let _ = m.eval_ref("123").unwrap();
+    }
+    let dump_src = rec.to_source();
+    f.write("ok.rinrec", &dump_src);
+
+    // 1. --only 1: 全一致（exit 0）、かつ生出力が CLI stdout へ漏れない
+    let out1 = f.run(&["replay", "--only", "1", "ok.rinrec"]);
+    assert_eq!(out1.status.code(), Some(0), "{out1:?}");
+    let stdout1 = String::from_utf8_lossy(&out1.stdout);
+    assert!(stdout1.contains("#1 eval: MATCHED"), "{stdout1}");
+    assert!(!stdout1.contains("SECRET_RAW_STDOUT"), "{stdout1}");
+
+    // 2. --only 2: 期待エラーの完全再現は MATCHED（exit 0）
+    let out2 = f.run(&["replay", "--only", "2", "ok.rinrec"]);
+    assert_eq!(out2.status.code(), Some(0), "{out2:?}");
+    assert!(String::from_utf8_lossy(&out2.stdout).contains("#2 eval: MATCHED"));
+
+    // 3. 全件再生: #3 が UNREPLAYABLE のため exit 1
+    let out_all = f.run(&["replay", "ok.rinrec"]);
+    assert_eq!(out_all.status.code(), Some(1), "{out_all:?}");
+    let stdout_all = String::from_utf8_lossy(&out_all.stdout);
+    assert!(stdout_all.contains("#3 eval: UNREPLAYABLE"), "{stdout_all}");
+
+    // 4. 期待値改ざん -> MISMATCHED（exit 1）
+    let tampered_val = dump_src.replace("(result (value 42))", "(result (value 99))");
+    f.write("bad_val.rinrec", &tampered_val);
+    let out_bad = f.run(&["replay", "--only", "1", "bad_val.rinrec"]);
+    assert_eq!(out_bad.status.code(), Some(1), "{out_bad:?}");
+    assert!(String::from_utf8_lossy(&out_bad.stdout).contains("MISMATCHED"));
+
+    // 5. ハッシュ改ざん -> 既定は exit 2、--allow-hash-mismatch で exit 0 + 注記
+    let mut parsed = rin::record::Recording::parse(&dump_src).unwrap();
+    if let rin::record::SetupOp::LoadModule(ref mut m) = parsed.header.setup[0].op {
+        m.sha256 = "0".repeat(64);
+    }
+    f.write("bad_hash.rinrec", &parsed.to_source());
+    let out_hash_err = f.run(&["replay", "--only", "1", "bad_hash.rinrec"]);
+    assert_eq!(out_hash_err.status.code(), Some(2), "{out_hash_err:?}");
+    let out_hash_ok = f.run(&[
+        "replay",
+        "--only",
+        "1",
+        "--allow-hash-mismatch",
+        "bad_hash.rinrec",
+    ]);
+    assert_eq!(out_hash_ok.status.code(), Some(0), "{out_hash_ok:?}");
+    assert!(String::from_utf8_lossy(&out_hash_ok.stdout).contains("allow-hash-mismatch"));
+
+    // 6. 埋め込みなしモジュール + --module-path DIR -> exit 0、未発見は UNREPLAYABLE (exit 1)
+    let mut rec_ext = rin::record::RingRecorder::new(rin::record::RecordLimits {
+        embed_module_sources: false,
+        ..rin::record::RecordLimits::default()
+    });
+    {
+        let mut alloc = rin::HeapAllocator;
+        let mut b = rin::Builder::new(rin::Config::default(), &mut alloc);
+        b.set_recorder(Some(&mut rec_ext)).unwrap();
+        b.load_module("ext/mod1", "(defn v () -> i64 7) (export v)")
+            .unwrap();
+        let mut m = b.freeze().unwrap();
+        assert_eq!(m.call_in("ext/mod1", "v", &[]).unwrap(), rin::Value::Int(7));
+    }
+    f.write("mods/ext/mod1.rin", "(defn v () -> i64 7) (export v)");
+    f.write("ext.rinrec", &rec_ext.to_source());
+    let out_ext = f.run(&["replay", "--module-path", "mods", "ext.rinrec"]);
+    assert_eq!(out_ext.status.code(), Some(0), "{out_ext:?}");
+    let out_ext_missing = f.run(&["replay", "ext.rinrec"]);
+    assert_eq!(
+        out_ext_missing.status.code(),
+        Some(1),
+        "{out_ext_missing:?}"
+    );
+    assert!(String::from_utf8_lossy(&out_ext_missing.stdout).contains("UNREPLAYABLE"));
+
+    // 7. 未知 format-version -> UNREPLAYABLE (exit 1)
+    let v2_src = dump_src.replacen("(format-version 1)", "(format-version 2)", 1);
+    f.write("v2.rinrec", &v2_src);
+    let out_v2 = f.run(&["replay", "v2.rinrec"]);
+    assert_eq!(out_v2.status.code(), Some(1), "{out_v2:?}");
+    assert!(String::from_utf8_lossy(&out_v2.stdout).contains("UNREPLAYABLE"));
+
+    // 8. 存在しない --only 番号・不正ダンプ -> exit 2
+    let out_missing = f.run(&["replay", "--only", "99", "ok.rinrec"]);
+    assert_eq!(out_missing.status.code(), Some(2));
+    f.write("broken.rinrec", "(not-a-recording)");
+    let out_broken = f.run(&["replay", "broken.rinrec"]);
+    assert_eq!(out_broken.status.code(), Some(2));
+}

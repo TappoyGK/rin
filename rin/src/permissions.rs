@@ -85,7 +85,7 @@ impl Permissions {
 }
 
 /// 環境生成時の統合設定（実行上限・メモリ領域設定・権限許可集合）。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Config {
     pub limits: Limits,
     pub memory: MemoryConfig,

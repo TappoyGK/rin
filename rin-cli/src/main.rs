@@ -4,6 +4,7 @@ mod help;
 mod json;
 mod modules;
 mod repl;
+mod replay;
 mod run;
 
 use arguments::{Action, Command, Format};
@@ -27,6 +28,7 @@ fn main() -> ExitCode {
                     Some(Command::Repl) => help::REPL_USAGE,
                     Some(Command::Test) => help::TEST_USAGE,
                     Some(Command::Fmt) => help::FMT_USAGE,
+                    Some(Command::Replay) => help::REPLAY_USAGE,
                     None => help::USAGE,
                 }
             );
@@ -38,6 +40,7 @@ fn main() -> ExitCode {
         }
         Ok(Action::Run(options)) => return run::execute(&options),
         Ok(Action::Repl(options)) => return repl::execute(&options),
+        Ok(Action::Replay(options)) => return replay::execute(&options),
         Ok(Action::Execute(options)) => options,
         Ok(Action::Format(options)) => {
             return match format::run(&options) {

@@ -312,6 +312,33 @@ RinValue *rin_tuple_get(Rin *rin, const RinValue *val, size_t index);
 size_t rin_copy_i64s(const Rin *rin, const RinValue *val, int64_t *out_ptr, size_t out_cap);
 size_t rin_copy_f64s(const Rin *rin, const RinValue *val, double *out_ptr, size_t out_cap);
 
+/* 実行記録コールバック（rin_set_recorder へ渡す）。
+ * 各コールバック関数ポインタは NULL 可。渡される文字列スライスは UTF-8 でありコールバック中のみ有効。
+ * コールバック内から同じ Rin への再入・設定変更を行ってはならない。
+ */
+typedef struct RinRecorderCallbacks {
+    void *user_data;
+    void (*on_env_init)(void *user_data, const uint8_t *rin_version, size_t rin_version_len);
+    void (*on_op_start)(void *user_data, bool frozen);
+    void (*on_output_chunk)(void *user_data, const uint8_t *data, size_t len);
+    void (*on_event)(
+        void *user_data,
+        bool frozen,
+        const uint8_t *kind,
+        size_t kind_len,
+        bool ok,
+        size_t start_live_bytes,
+        bool resource_verified,
+        const uint8_t *output,
+        size_t output_len
+    );
+} RinRecorderCallbacks;
+
+/* 実行記録コールバックを設定する（callbacks == NULL で解除）。
+ * 最初の操作より前にのみ呼び出せる。凍結後・初回操作後はエラーを記録して false を返す。
+ */
+bool rin_set_recorder(Rin *rin, const RinRecorderCallbacks *callbacks);
+
 /* スキーマ検証（Cargo フィーチャ std-value が有効なビルドでのみ提供される。
  * --no-default-features でビルドした librin.a には含まれない）。
  */
