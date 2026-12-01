@@ -2,6 +2,23 @@
 
 利用者に関わる変更をバージョンごとに記載し、関連する PR のリンクを付ける。イシューへのリンクは記載しない。
 
+## v0.3.0
+
+- Homebrew（`TappoyGK/homebrew-tap`）での `rin` CLI 配布に向けて、配布検査スクリプト（`scripts/test-distribution.py`）・CI の `main` 成果物パッケージ（`rin-macos-arm64.tar.gz`）・リリース手順（`docs/releasing.md`）を整備した（[PR #111](https://github.com/TappoyGK/rin/pull/111)）。
+- 実行記録のダンプと再生機能（ゼロヒープ `RecordHook`・C FFI `rin_set_recorder`・`RingRecorder`・`ErrorRecorder`・専用 S 式データ形式・`rin replay` CLI）を追加した（[PR #109](https://github.com/TappoyGK/rin/pull/109)）。
+- モジュール読み込み時の公開シンボル判定（`commit_to_perm`）をハッシュ表化して線形時間にした（[PR #108](https://github.com/TappoyGK/rin/pull/108)）。
+- `WorkArena::rewind` / `reset` のチャンク走査を直前の使用位置までに抑え、短い評価のオーバーヘッドを削減した（[PR #107](https://github.com/TappoyGK/rin/pull/107)）。
+- CLI にスクリプト実行コマンド `rin run` と対話環境 `rin repl`（複数行入力判定・6 種のメタコマンド対応）を追加した（[PR #106](https://github.com/TappoyGK/rin/pull/106)）。
+- 権限付き組み込みモジュール `rin:io`（`io.print`・`io.println`・`io.stdin`・`io.args`）と、`OutputSink`・`rin test --allow io` 等の入出力・テスト支援 API を追加した（[PR #105](https://github.com/TappoyGK/rin/pull/105)）。
+- 純粋組み込みモジュール `rin:text`（文字列操作・数値変換）と `core` の `to_text` を追加した（[PR #104](https://github.com/TappoyGK/rin/pull/104)）。
+- **破壊的変更（テスト用アサーションの `rin:test` 移行）**：`check` / `check_eq` を廃止し、テスト環境専用の組み込みモジュール `rin:test`（`test.assert`・`test.assert_eq`）へ移行した（[PR #103](https://github.com/TappoyGK/rin/pull/103)）。
+- トップレベル定義による `core` 名の明示的隠蔽を許可し、純粋組み込みモジュール `rin:core` を導入した（[PR #102](https://github.com/TappoyGK/rin/pull/102)）。
+- **破壊的変更（`rin:math` の導入と `core` 組み込みの線引き）**：`sin`・`cos`・数学定数等を純粋組み込みモジュール `rin:math` へ分離し、`core` 組み込みの範囲を整理した（[PR #101](https://github.com/TappoyGK/rin/pull/101)）。
+- **破壊的変更（`Config` 統一と権限管理の導入）**：環境生成 API の設定を `Config`（`Limits`・`MemoryConfig`・`Permissions`）へ統一し、権限付き組み込みモジュールの明示的許可（既定は許可なし）を導入した（[PR #99](https://github.com/TappoyGK/rin/pull/99)）。
+- 数値リテラルを Suz と共通化し、2 進（`0b`）・8 進（`0o`）・16 進（`0x`）表記および `_` 区切りに対応した（[PR #98](https://github.com/TappoyGK/rin/pull/98)）。
+- **破壊的変更（モジュールパス規則・`import` 4 形態・一括読み込み）**：階層・接頭辞付きモジュールパス規則（`rin:` 予約）、`import` の 4 形態（末尾別名・`as` 別名・列挙・`as *`）、ゼロヒープの先頭 `import` 抽出（`parse_imports` / `rin_parse_imports`）、および依存順一括読み込み（`load_modules` / `rin_load_modules`）を導入した（[PR #94](https://github.com/TappoyGK/rin/pull/94)）。
+- **破壊的変更（予約語と `and`・`or` の束縛禁止）**：言語予約語および `and`・`or` の名前束縛をソース・ホスト境界（Rust / C FFI）のすべてで禁止した（[PR #92](https://github.com/TappoyGK/rin/pull/92)）。
+
 ## v0.2.0
 
 - **破壊的変更（静的型付けへの移行）**：`defschema`・型注釈・`datum` 型と型パターン・モジュール修飾の構造体／バリアント構築とパターンを導入し、`defn` の型注釈を必須とし、実行前にゼロヒープの型検査を行う（[PR #83](https://github.com/TappoyGK/rin/pull/83)）。
