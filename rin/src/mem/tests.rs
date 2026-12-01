@@ -61,6 +61,105 @@ fn work_arena_reuses_chunks_across_many_resets() {
 }
 
 #[test]
+fn work_arena_multi_chunk_rewind_reset_and_reuse_do_not_overlap() {
+    use std::alloc::Layout;
+
+    let mut alloc = HeapAllocator;
+    let mut core = AllocCore::new(&mut alloc, 256 * 1024);
+    let mut work = WorkArena::new(RegionConfig::new(256, 512));
+
+    // 1. まず大量に複数チャンクを確保してチェーンを長く伸ばし、reset で先頭へ戻す。
+    for i in 0..32u8 {
+        let p = work
+            .alloc_raw(&mut core, Layout::from_size_align(200, 8).unwrap())
+            .unwrap();
+        // SAFETY: 直前に 200 バイト確保した領域。
+        unsafe { std::ptr::write_bytes(p.as_ptr(), i, 200) };
+    }
+    let raw_after_warmup = core.raw_allocated_bytes();
+    assert!(raw_after_warmup > 4096);
+    work.reset(&mut core);
+    assert_eq!(core.work_bytes(), 0);
+
+    // 2. 先頭〜複数チャンクにまたがる永続的（マーク前）領域を確保してパターンを書き込む。
+    let mut kept: Vec<(usize, usize, u8)> = Vec::new();
+    for i in 0..6u8 {
+        let size = 180usize;
+        let p = work
+            .alloc_raw(&mut core, Layout::from_size_align(size, 8).unwrap())
+            .unwrap();
+        // SAFETY: 直前に `size` バイト確保した領域。
+        unsafe { std::ptr::write_bytes(p.as_ptr(), 0xA0 + i, size) };
+        kept.push((p.as_ptr() as usize, size, 0xA0 + i));
+    }
+    let mark = work.mark(&core);
+    let bytes_at_mark = core.work_bytes();
+    assert!(bytes_at_mark >= 6 * 180);
+
+    // 3. マーク後にさらに複数チャンク分を確保し、巻き戻す。
+    for i in 0..10u8 {
+        let size = 180usize;
+        let p = work
+            .alloc_raw(&mut core, Layout::from_size_align(size, 8).unwrap())
+            .unwrap();
+        // SAFETY: 直前に `size` バイト確保した領域。
+        unsafe { std::ptr::write_bytes(p.as_ptr(), 0x10 + i, size) };
+    }
+    assert!(core.work_bytes() > bytes_at_mark);
+    work.rewind(&mut core, mark);
+    assert_eq!(core.work_bytes(), bytes_at_mark);
+
+    // 4. 巻き戻したあとに再度複数チャンク分を確保し、マーク前の領域と一切重ならないことを検証。
+    let mut reused: Vec<(usize, usize)> = Vec::new();
+    for i in 0..12u8 {
+        let size = 180usize;
+        let p = work
+            .alloc_raw(&mut core, Layout::from_size_align(size, 8).unwrap())
+            .unwrap();
+        let addr = p.as_ptr() as usize;
+        for &(k_addr, k_size, _) in &kept {
+            assert!(
+                addr + size <= k_addr || k_addr + k_size <= addr,
+                "reused allocation [{addr:#x}..{:#x}) overlapped kept [{k_addr:#x}..{:#x})",
+                addr + size,
+                k_addr + k_size
+            );
+        }
+        // SAFETY: 直前に `size` バイト確保した領域。
+        unsafe { std::ptr::write_bytes(p.as_ptr(), 0x50 + i, size) };
+        reused.push((addr, size));
+    }
+    // マーク前領域の内容が一切壊れていないこと。
+    for &(k_addr, k_size, pattern) in &kept {
+        // SAFETY: `kept` は `mark` より前に確保され、まだ解放も上書きもされていない。
+        let slice = unsafe { std::slice::from_raw_parts(k_addr as *const u8, k_size) };
+        assert!(slice.iter().all(|&b| b == pattern));
+    }
+    // すべて既存チャンクの再利用で賄われ、新規確保が増えていないこと。
+    assert_eq!(core.raw_allocated_bytes(), raw_after_warmup);
+    assert_eq!(reused.len(), 12);
+
+    // 5. もう 1 回巻き戻して reset し、work_bytes が 0 に戻ること、さらに再利用できること。
+    work.rewind(&mut core, mark);
+    assert_eq!(core.work_bytes(), bytes_at_mark);
+    work.reset(&mut core);
+    assert_eq!(core.work_bytes(), 0);
+    for _ in 0..20 {
+        let p = work
+            .alloc_raw(&mut core, Layout::from_size_align(200, 8).unwrap())
+            .unwrap();
+        // SAFETY: 直前に 200 バイト確保した領域。
+        unsafe { std::ptr::write_bytes(p.as_ptr(), 0xFF, 200) };
+    }
+    assert_eq!(core.raw_allocated_bytes(), raw_after_warmup);
+    work.reset(&mut core);
+    assert_eq!(core.work_bytes(), 0);
+
+    work.destroy(&mut core);
+    assert_eq!(core.raw_allocated_bytes(), 0);
+}
+
+#[test]
 fn work_arena_mark_and_rewind() {
     let mut alloc = HeapAllocator;
     let mut core = AllocCore::new(&mut alloc, 64 * 1024);
