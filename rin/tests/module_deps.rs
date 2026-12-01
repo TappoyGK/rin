@@ -762,3 +762,87 @@ fn owned_parse_imports_and_formatter_preservation() {
     );
     assert_eq!(format(&formatted).unwrap(), formatted);
 }
+
+#[test]
+fn explicit_exports_multiple_duplicate_values_and_types() {
+    let mut alloc = HeapAllocator;
+    let mut b = Builder::new(Config::default(), &mut alloc);
+
+    let mod_src = r#"
+(defschema PubPoint (struct PubPoint (x i64) (y i64)))
+(defschema PrivPoint (struct PrivPoint (z i64)))
+(defschema PubTag (variant PubTag (A) (B i64)))
+(defschema PrivTag (variant PrivTag (C)))
+
+(def pub_val 10)
+(def priv_val 99)
+
+(defn pub_fn ((p PubPoint)) -> i64 (+ p.x p.y))
+(defn priv_fn () -> i64 priv_val)
+
+(export pub_val PubPoint pub_val)
+(export pub_fn PubTag PubPoint pub_fn)
+"#;
+    b.load_module_ref("demo/exp", mod_src).unwrap();
+
+    // 公開した値（def・defn）と型（struct・variant）はすべて参照できる
+    let res = b
+        .eval_ref(
+            r#"
+(import demo/exp)
+(let (p exp.PubPoint { x: exp.pub_val y: 5 }
+      t exp.PubTag.B(3))
+  (+ (exp.pub_fn p) (match t (exp.PubTag.A 0) (exp.PubTag.B(n) n))))
+"#,
+        )
+        .unwrap();
+    assert_eq!(res.as_int(), Some(18));
+
+    // 非公開の値・関数・型は公開されない（exports ヒントにも重複や非公開名が出ない）
+    let err = b.eval_ref("exp.priv_val").unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+    let exports_part = err
+        .message()
+        .split_once("exports: ")
+        .map(|(_, rhs)| rhs)
+        .unwrap_or_else(|| panic!("missing exports hint: {}", err.message()));
+    assert_eq!(exports_part, "pub_fn, pub_val");
+
+    let err = b.eval_ref("exp.priv_fn").unwrap_err();
+    assert_eq!(err.rule(), "expr.module");
+
+    let err = b.eval_ref("exp.PrivPoint { z: 1 }").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Type);
+
+    let err = b.eval_ref("exp.PrivTag.C").unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::Type);
+
+    // 多数の定義と全 export を含むモジュールも問題なく読み込める
+    let mut big_src = String::new();
+    for i in 0..300 {
+        big_src.push_str(&format!("(defn f{i} () -> i64 {i})\n"));
+    }
+    big_src.push_str("(export");
+    for i in 0..300 {
+        big_src.push_str(&format!(" f{i}"));
+    }
+    big_src.push_str(")\n");
+
+    let mut alloc2 = HeapAllocator;
+    let mut b2 = Builder::new(
+        Config {
+            limits: rin::Limits {
+                steps: 1_000_000,
+                memory_bytes: 32 * 1024 * 1024,
+                ..rin::Limits::default()
+            },
+            ..Config::default()
+        },
+        &mut alloc2,
+    );
+    b2.load_module_ref("big/mod", &big_src).unwrap();
+    let v = b2
+        .eval_ref("(import big/mod) (+ (mod.f0) (mod.f299))")
+        .unwrap();
+    assert_eq!(v.as_int(), Some(299));
+}
