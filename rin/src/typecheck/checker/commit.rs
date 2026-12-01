@@ -21,17 +21,31 @@ impl<'a> TypeChecker<'a, '_> {
             let mut export_type_names = RawVec::<RawStr>::new();
             let mut exports_vals = RawMap::new();
             let mut export_val_names = RawVec::<RawStr>::new();
-            let should_export = |name: &str, has_exp: bool, list: &[(RawStr, Span)]| -> bool {
-                !has_exp || list.iter().any(|(n, _)| n.as_str() == name)
+            let mut export_set: RawMap<RawStr, ()> = RawMap::new();
+            if self.has_export {
+                for i in 0..self.explicit_exports.len() {
+                    let (n, sp) = self.explicit_exports.as_slice()[i];
+                    let h = fnv1a_bytes(n.as_bytes());
+                    if export_set
+                        .insert_work(self.work, self.core, h, n, (), |a, b| {
+                            a.as_str() == b.as_str()
+                        })
+                        .is_none()
+                    {
+                        return Err(oom(self.core, sp));
+                    }
+                }
+            }
+            let should_export = |name: &str, has_exp: bool, set: &RawMap<RawStr, ()>| -> bool {
+                !has_exp
+                    || set
+                        .get_by(fnv1a_bytes(name.as_bytes()), |k| k.as_str() == name)
+                        .is_some()
             };
 
             for i in 0..self.wpool.local_schemas.len() {
                 let ls = self.wpool.local_schemas.as_slice()[i];
-                if should_export(
-                    ls.name.as_str(),
-                    self.has_export,
-                    self.explicit_exports.as_slice(),
-                ) {
+                if should_export(ls.name.as_str(), self.has_export, &export_set) {
                     let sid = ls.perm_id.expect("committed");
                     let name_p = self.env.get_schema(sid).name;
                     let h = fnv1a_bytes(name_p.as_bytes());
@@ -54,11 +68,7 @@ impl<'a> TypeChecker<'a, '_> {
 
             for i in 0..self.local_defs.len() {
                 let info = self.local_defs.as_slice()[i];
-                if should_export(
-                    info.name.as_str(),
-                    self.has_export,
-                    self.explicit_exports.as_slice(),
-                ) {
+                if should_export(info.name.as_str(), self.has_export, &export_set) {
                     let tid = self
                         .wpool
                         .commit_type(info.ty, self.env, self.perm, self.core, info.span)?;
@@ -94,11 +104,7 @@ impl<'a> TypeChecker<'a, '_> {
 
             for i in 0..self.local_defns.len() {
                 let info = self.local_defns.as_slice()[i];
-                if should_export(
-                    info.name.as_str(),
-                    self.has_export,
-                    self.explicit_exports.as_slice(),
-                ) {
+                if should_export(info.name.as_str(), self.has_export, &export_set) {
                     let vb = self.commit_defn_binding(info)?;
                     let Some(name_p) = RawStr::from_perm(self.perm, self.core, info.name.as_str())
                     else {
