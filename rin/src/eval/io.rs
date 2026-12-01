@@ -59,6 +59,11 @@ impl IoBuffer {
     }
 
     #[inline]
+    pub(crate) fn is_allocated(&self) -> bool {
+        self.block.actual_size > 0
+    }
+
+    #[inline]
     pub(crate) fn as_bytes(&self) -> &[u8] {
         if self.len == 0 {
             &[]
@@ -169,6 +174,12 @@ impl<'a> IoState<'a> {
     #[inline]
     pub(crate) fn reset_output(&mut self, pool: &mut Pool<'_>) {
         self.output.clear_and_free(pool);
+    }
+
+    /// 出力バッファが現在 `ObjHeap` 上に確保されているかを返す。
+    #[inline]
+    pub(crate) fn has_output_buffer(&self) -> bool {
+        self.output.is_allocated()
     }
 
     /// シンク方式時の記録フック通知付きで有効な UTF-8 文字列を書き出す。

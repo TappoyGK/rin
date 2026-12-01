@@ -120,6 +120,7 @@ pub struct RecordMeta {
     pub stdin: RecordedField<String>,
     pub io_args: RecordedField<Vec<String>>,
     pub output_mode: OutputMode,
+    pub prev_output_buffered: bool,
     pub start_live_bytes: usize,
     pub resource_replay: ResourceReplay,
 }
@@ -340,6 +341,7 @@ impl RecorderCore {
             stdin: self.capture_string(meta.stdin),
             io_args: self.capture_io_args(meta.io_args),
             output_mode: meta.output_mode,
+            prev_output_buffered: meta.prev_output_buffered,
             start_live_bytes: meta.start_live_bytes,
             resource_replay: meta.resource_replay,
         }

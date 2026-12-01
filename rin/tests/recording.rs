@@ -584,6 +584,54 @@ mod std_value_tests {
         );
         let rep = replay(&parsed, &ReplayOptions::default()).unwrap();
         assert!(rep.all_matched(), "report: {rep:?}");
+
+        // 評価のあいだに take_output() を呼ぶホストの記録も全件 Matched になる
+        let mut rec2 = RingRecorder::with_defaults();
+        {
+            let mut alloc = HeapAllocator;
+            let mut b = Builder::new(
+                Config {
+                    permissions: Permissions::none().enable(Permission::Io),
+                    ..Config::default()
+                },
+                &mut alloc,
+            );
+            b.set_recorder(Some(&mut rec2)).unwrap();
+            b.eval("(import rin:io)").unwrap();
+            let mut m = b.freeze().unwrap();
+            let _ = m.eval("(io.print \"out\")").unwrap();
+            assert_eq!(m.take_output(), "out");
+            let _ = m.eval("2").unwrap();
+            let _ = m.eval("(io.print \"again\")").unwrap();
+            let _ = m.eval("3").unwrap();
+        }
+        let parsed2 = Recording::parse(&rec2.to_source()).unwrap();
+        let rep2 = replay(&parsed2, &ReplayOptions::default()).unwrap();
+        assert!(rep2.all_matched(), "report2: {rep2:?}");
+    }
+
+    #[test]
+    fn docs_recording_example_replays_cleanly() {
+        let doc = include_str!("../../docs/recording.md");
+        let start = doc
+            .find("```lisp\n(rin-recording")
+            .expect("docs/recording.md must contain ```lisp (rin-recording example");
+        let after_fence = &doc[start + "```lisp\n".len()..];
+        let end = after_fence
+            .find("\n```")
+            .expect("unclosed ```lisp code block in docs/recording.md");
+        let example = &after_fence[..end];
+
+        let parsed = Recording::parse(example).expect("docs/recording.md example must parse");
+        let rep = replay(&parsed, &ReplayOptions::default())
+            .expect("docs/recording.md example must replay without fatal error");
+        assert!(
+            !rep.version_mismatch,
+            "example rin-version out of date: {rep:?}"
+        );
+        assert!(rep.hash_mismatches.is_empty(), "hash mismatch: {rep:?}");
+        assert!(rep.all_matched(), "example replay failed: {rep:?}");
+        assert_eq!(rep.exit_code(), 0);
     }
 
     #[test]

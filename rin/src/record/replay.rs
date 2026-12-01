@@ -697,6 +697,9 @@ fn apply_meta_builder<'a>(
                 builder.set_output_sink(None);
                 *current_output_mode = OutputMode::Buffer;
             }
+            if !meta.prev_output_buffered {
+                let _ = builder.take_output();
+            }
         }
         OutputMode::Sink => {
             builder.set_output_sink(Some(sink_iter.next().unwrap()));
@@ -735,6 +738,9 @@ fn apply_meta_machine<'a>(
             if *current_output_mode != OutputMode::Buffer {
                 machine.set_output_sink(None);
                 *current_output_mode = OutputMode::Buffer;
+            }
+            if !meta.prev_output_buffered {
+                let _ = machine.take_output();
             }
         }
         OutputMode::Sink => {

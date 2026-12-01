@@ -83,6 +83,7 @@ impl<'a> EnvState<'a> {
     #[inline]
     pub(super) fn begin_setup_op(&mut self, is_owned_path: bool) -> (usize, ResourceReplay) {
         self.has_started = true;
+        self.last_op_prev_output_buffered = self.io.has_output_buffer();
         let start_live_bytes = self.pool.live_bytes();
         let replay = self.eval_resource_replay(is_owned_path);
         if replay != ResourceReplay::Verified {
@@ -97,6 +98,7 @@ impl<'a> EnvState<'a> {
     /// 凍結後の評価操作の開始時に呼び、`start_live_bytes` と `resource_replay` を確定する。
     #[inline]
     pub(super) fn begin_frozen_op(&mut self, is_owned_path: bool) -> (usize, ResourceReplay) {
+        self.last_op_prev_output_buffered = self.io.has_output_buffer();
         let start_live_bytes = self.pool.live_bytes();
         let replay = self.eval_resource_replay(is_owned_path);
         if let Some(rec) = self.recorder.as_mut() {
@@ -135,6 +137,7 @@ impl<'a> EnvState<'a> {
             stdin: self.current_stdin_str(),
             io_args: ValueRef::new(self.io.args, &self.pool),
             output_mode: self.output_mode(),
+            prev_output_buffered: self.last_op_prev_output_buffered,
             start_live_bytes,
             resource_replay,
         };
@@ -166,6 +169,7 @@ impl<'a> EnvState<'a> {
             stdin: self.current_stdin_str(),
             io_args: ValueRef::new(self.io.args, &self.pool),
             output_mode: self.output_mode(),
+            prev_output_buffered: self.last_op_prev_output_buffered,
             start_live_bytes,
             resource_replay,
         };

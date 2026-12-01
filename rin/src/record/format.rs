@@ -526,6 +526,11 @@ fn write_meta(out: &mut String, indent: &str, meta: &RecordMeta) {
     }
     out.push_str(")\n");
     let _ = writeln!(out, "{indent}(output-mode {})", meta.output_mode.as_str());
+    let _ = writeln!(
+        out,
+        "{indent}(prev-output-buffered {})",
+        meta.prev_output_buffered
+    );
     let _ = writeln!(out, "{indent}(start-live-bytes {})", meta.start_live_bytes);
     match meta.resource_replay {
         ResourceReplay::Verified => {
@@ -1436,6 +1441,8 @@ impl<'a> Parser<'a> {
         };
         self.expect_byte(b')')?;
 
+        let prev_output_buffered = self.parse_named_bool("prev-output-buffered")?;
+
         let start_live_bytes = self.parse_named_usize("start-live-bytes")?;
 
         self.expect_byte(b'(')?;
@@ -1463,6 +1470,7 @@ impl<'a> Parser<'a> {
             stdin,
             io_args,
             output_mode,
+            prev_output_buffered,
             start_live_bytes,
             resource_replay,
         })

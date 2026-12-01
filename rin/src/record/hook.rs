@@ -70,6 +70,8 @@ pub struct RecordMetaRef<'a> {
     pub io_args: ValueRef<'a>,
     /// 操作実行時の出力方式（バッファ／シンク）。
     pub output_mode: OutputMode,
+    /// 操作開始時点（出力リセット前）に出力バッファが確保されていたか。
+    pub prev_output_buffered: bool,
     /// 操作開始時点（引数取り込み・前回結果解放・出力リセットより前）の `live_bytes()`。
     pub start_live_bytes: usize,
     /// 資源状態の完全再生可否の保守的判定。

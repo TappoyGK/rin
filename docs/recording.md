@@ -22,10 +22,10 @@
 
 ### 1.2 共通メタ情報と `start_live_bytes`
 
-すべての準備操作・評価レコードは共通メタ情報として `math-fma`・`stdin`・`io-args`（`(io.args)` 用）・`output-mode`（`buffer` / `sink`）・`start-live-bytes`・`resource-replay` を持つ。
+すべての準備操作・評価レコードは共通メタ情報として `math-fma`・`stdin`・`io-args`（`(io.args)` 用）・`output-mode`（`buffer` / `sink`）・`prev-output-buffered`（操作開始時に出力バッファが確保されていたか）・`start-live-bytes`・`resource-replay` を持つ。
 
 - **`start_live_bytes`**：各 API 呼び出しの**最先頭**（引数の取り込み・前回結果の解放・出力バッファのリセットより前）に `live_bytes()` を取得して記録する。再生時も同じ時点で `live_bytes()` を取得して比較し、不一致なら原因を推測せず `Unreplayable`（`start_live_bytes mismatch`）とする。
-- **シンク方式の出力**：`output-mode` が `sink` のとき、評価器はバッファ方式へ切り替えず、出力チャンクをフック（`on_output_chunk`）へ同期通知する。再生時も同じ `output-mode` で実行し、プログラムの生出力は CLI の標準出力へ漏らさず内部で回収して比較する。バッファ方式の再生時も出力回収のためにバッファを解放せず（`output()` で参照し）、後続レコードの `start_live_bytes` へ影響を与えない。
+- **シンク方式・バッファ方式の出力**：`output-mode` が `sink` のとき、評価器はバッファ方式へ切り替えず、出力チャンクをフック（`on_output_chunk`）へ同期通知する。再生時も同じ `output-mode` で実行し、プログラムの生出力は CLI の標準出力へ漏らさず内部で回収して比較する。バッファ方式では `prev-output-buffered` に従い、直前の出力がホストにより消費されていた（`false`）場合は再生時も操作前にバッファを解放し、未消費だった（`true`）場合は保持することで、`take_output()` 呼び出しの有無によらず `start_live_bytes` を一致させる。
 
 ### 1.3 `resource_replay` の保守的判定（3 条件）
 
@@ -109,6 +109,7 @@
 (stdin <str-field>)
 (io-args ("<arg>"...) | (omitted <reason>))
 (output-mode buffer | sink)
+(prev-output-buffered true | false)
 (start-live-bytes <usize>)
 (resource-replay verified | (unverified setup_not_verified | live_host_handles | non_owned_path))
 ```
@@ -187,12 +188,13 @@
       (op load-module
         (module
           (name "app/math")
-          (sha256 "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+          (sha256 "c8f13c788cac689457699545625a3b6ea6877380948e7220e8153374884fde58")
           (source "(defn inc ((x i64)) -> i64 (+ x 1)) (export inc)"))
         (math-fma strict)
         (stdin "")
         (io-args ())
         (output-mode buffer)
+        (prev-output-buffered false)
         (start-live-bytes 0)
         (resource-replay verified)
         (result (value void))
@@ -202,7 +204,8 @@
         (stdin "")
         (io-args ())
         (output-mode buffer)
-        (start-live-bytes 512)
+        (prev-output-buffered false)
+        (start-live-bytes 256)
         (resource-replay verified)
         (result (value void))
         (output ""))
@@ -217,7 +220,8 @@
       (stdin "")
       (io-args ())
       (output-mode buffer)
-      (start-live-bytes 512)
+      (prev-output-buffered false)
+      (start-live-bytes 256)
       (resource-replay verified)
       (result (value 42))
       (output ""))

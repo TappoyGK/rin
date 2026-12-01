@@ -404,6 +404,7 @@ pub(super) struct EnvState<'a> {
     pub(super) has_started: bool,
     pub(super) live_host_handles: usize,
     pub(super) setup_resource_verified: bool,
+    pub(super) last_op_prev_output_buffered: bool,
     #[cfg(feature = "std-value")]
     test_failures: Option<crate::test::TestFailureLog>,
 }

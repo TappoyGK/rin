@@ -234,6 +234,7 @@ impl<'a> EnvState<'a> {
             has_started: false,
             live_host_handles: 0,
             setup_resource_verified: true,
+            last_op_prev_output_buffered: false,
             #[cfg(feature = "std-value")]
             test_failures: None,
         }
