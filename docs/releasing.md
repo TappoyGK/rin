@@ -1,6 +1,6 @@
 # リリース手順
 
-作業PRは `release/vVERSION` に集める。リリースブランチから `main` へのドラフトPRを早期に作り、作業PRの取り込みに合わせて更新する。最後のリリース準備PRでバージョンと変更履歴を確定する。公開には、マージ後の `main` のコミットから生成・検証した成果物（CLI バイナリ `rin`、および Rust クレート・静的ライブラリ `librin.a` + `rin/include/rin.h`）を使う。PRの区分は[PRの種類](pr.md#prの種類)を参照する。
+作業PRは `release/vVERSION` に集める。リリースブランチから `main` へのドラフトPRを早期に作り、作業PRの取り込みに合わせて更新する。最後のリリース準備PRでバージョンと変更履歴を確定する。GitHub Release と Homebrew の公開には、マージ後の `main` のコミットから生成・検証した CLI バイナリ `rin` のアーカイブを使う（Rust クレートおよび静的ライブラリ `librin.a` + `rin/include/rin.h` は同じコミットのソースから生成・確認する）。PRの区分は[PRの種類](pr.md#prの種類)を参照する。
 
 > **移行注記**：v0.2.0 までは既存の `release` ブランチ（ドラフト PR #51）のまま完了し、v0.3.0 から版ごとの `release/vVERSION` ブランチへ切り替える。移行期間中は CI も `release` と `release/**` の両方を受け付ける。
 
@@ -57,14 +57,14 @@ gh pr create --base main --head release/vVERSION --draft \
 | 作業PR → `release/*`（移行中は `release`） | `work checks` | 書式、Clippy（`--no-default-features` 含む）、`rustdoc`、決定性、通常テスト |
 | `release/*`（移行中は `release`）への push | `work checks` | `rustdoc`、決定性、通常テスト |
 | リリースPR → `main` | `release checks` | 全検査（debug / release / `--no-default-features`）、決定性、`librin.a` 生成確認、配布検査 |
-| `main` への push | `release checks` | 全検査、決定性、`librin.a` 生成確認、配布検査、公開用成果物の保存 |
+| `main` への push | `release checks` | 全検査、決定性、`librin.a` 生成確認、配布検査、公開用 CLI アーカイブの保存 |
 | 手動実行 | `release checks` | 選択したブランチで全検査と配布検査 |
 
 手動実行と新規ブランチ作成時は、Markdown のみの変更でも検査を省略しない。変更ファイルによる検査省略の条件は[判定スクリプト](../scripts/ci-changes.py)を参照する。
 
 ### 配布検査
 
-リリース用バイナリ（`rin`）をリポジトリ外へコピーし、`PATH` を空にした環境で単体動作（`--version`・`--help`・`run`・`test`・`fmt`）および移動後の再実行を確認する。配布物の欠落、開発環境への依存、設置場所への依存を検出するため、最小限の入力プログラムを使う。
+リリース用バイナリ（`rin`）をリポジトリ外へコピーし、`PATH` を空にした環境で単体動作（`--version`・`--help`・`run`・`test`・`fmt`・`replay`）および移動後の再実行を確認する。配布物の欠落、開発環境への依存、設置場所への依存を検出するため、最小限の入力プログラムを使う。
 
 これらの確認は `scripts/test-distribution.py` に含める。言語仕様、診断、実行時の振る舞いなど、通常のテストで確認できる検査は追加しない。新機能の追加を理由に検査を増やさない。検査を追加する際は、配布固有のどの不具合を検出するのかをコメントに明記する。その理由を示せない検査は追加せず、既存の検査であれば削除する。
 

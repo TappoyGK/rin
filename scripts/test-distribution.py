@@ -53,7 +53,7 @@ def verify(binary, version, directory):
     result = run([copied, "--help"], directory, without_tools)
     require(bool(result.stdout.strip()), "empty --help output")
 
-    # 配布バイナリ単体で主要サブコマンド（run / test / fmt）が外部ツール不要で動くことを確認する。
+    # 配布バイナリ単体で主要サブコマンド（run / test / fmt / replay）が外部ツール不要で動くことを確認する。
     script = directory / "main.rin"
     script.write_text('(import rin:io)\n(io.println "distribution check")\n')
     result = run([copied, "run", script], directory, without_tools)
@@ -64,8 +64,70 @@ def verify(binary, version, directory):
 
     test_file = directory / "sample_test.rin"
     test_file.write_text('(import rin:test)\n(deftest "ok" (test.assert_eq (+ 1 1) 2))\n')
-    run([copied, "test", test_file], directory, without_tools)
-    run([copied, "fmt", "--check", script], directory, without_tools)
+    result = run([copied, "test", test_file], directory, without_tools)
+    require(
+        b"1 passed" in result.stdout and b"0 failed" in result.stdout,
+        f"incorrect test output: stdout={result.stdout!r}",
+    )
+
+    # 未整形ファイルで --check が終了コード 1 を返し、整形後に期待結果へ揃うことを確認する。
+    unformatted = directory / "unformatted.rin"
+    unformatted.write_text("( +   1   2 )\n")
+    run([copied, "fmt", "--check", unformatted], directory, without_tools, code=1)
+    run([copied, "fmt", unformatted], directory, without_tools)
+    require(
+        unformatted.read_text() == "(+ 1 2)\n",
+        f"incorrect fmt output: {unformatted.read_text()!r}",
+    )
+    run([copied, "fmt", "--check", unformatted], directory, without_tools)
+
+    # 最小の実行記録ダンプを replay して MATCHED になることを確認する。
+    dump_file = directory / "minimal.rinrec"
+    dump_file.write_text(
+        f"""(rin-recording
+  (format-version 1)
+  (rin-version "{version}")
+  (env
+    (config
+      (limits (steps 100000) (depth 200) (memory-bytes 16777216))
+      (memory
+        (perm (initial-block 4096) (max-block 65536))
+        (obj (initial-block 4096) (max-block 65536))
+        (work (initial-block 4096) (max-block 65536)))
+      (permissions ()))
+    (setup
+      (op freeze
+        (math-fma strict)
+        (stdin "")
+        (io-args ())
+        (output-mode buffer)
+        (prev-output-buffered false)
+        (start-live-bytes 0)
+        (resource-replay verified)
+        (result (value void))
+        (output ""))
+    ))
+  (records
+    (record 1
+      (op eval
+        (source "(+ 1 2)"))
+      (math-fma strict)
+      (stdin "")
+      (io-args ())
+      (output-mode buffer)
+      (prev-output-buffered false)
+      (start-live-bytes 0)
+      (resource-replay verified)
+      (result (value 3))
+      (output ""))
+  ))
+"""
+    )
+    result = run([copied, "replay", dump_file], directory, without_tools)
+    require(
+        b"#1 eval: MATCHED" in result.stdout and not result.stderr,
+        f"incorrect replay output: stdout={result.stdout!r} stderr={result.stderr!r}",
+    )
 
     # 一度動かしたバイナリを別ディレクトリへ移動して再実行し、元の設置場所に依存しないことを確認する。
     # 同じ場所で動かし続ける通常のテストでは、絶対パスへの依存を見逃し得る。
@@ -93,8 +155,8 @@ def main():
         manifest = Path(__file__).resolve().parent.parent / "rin-cli/Cargo.toml"
         with manifest.open("rb") as source:
             args.version = tomllib.load(source)["package"]["version"]
-    binary = args.binary.resolve(strict=True)
     try:
+        binary = args.binary.resolve(strict=True)
         with tempfile.TemporaryDirectory(prefix="rin-distribution-") as temporary:
             verify(binary, args.version, Path(temporary))
     except (AssertionError, OSError, subprocess.TimeoutExpired) as error:
