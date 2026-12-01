@@ -1,13 +1,16 @@
 //! ホスト呼び出しで式評価分を除き、組み込み関数の計上式を検証する。
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits, Value};
 
 fn check(name: &str, args: &[Value], cost: usize, expected: Value) {
     for steps in 0..=cost + 1 {
         let mut alloc = HeapAllocator;
         let mut machine = Builder::new(
-            Limits {
-                steps,
-                ..Limits::default()
+            Config {
+                limits: Limits {
+                    steps,
+                    ..Limits::default()
+                },
+                ..Config::default()
             },
             &mut alloc,
         )
@@ -260,16 +263,19 @@ fn strings_nested_equality_and_scalar_operations() {
         Value::Bool(true),
     );
     check("==", &[Value::Int(1), Value::Int(1)], 2, Value::Bool(true));
-    check("sqrt", &[Value::Float(4.0)], 1, Value::Float(2.0));
+    check("abs", &[Value::Float(-4.0)], 1, Value::Float(4.0));
 }
 
 #[test]
 fn huge_range_rejects_overflow_before_allocating() {
     let mut alloc = HeapAllocator;
     let mut m = Builder::new(
-        Limits {
-            steps: usize::MAX,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                steps: usize::MAX,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc,
     )

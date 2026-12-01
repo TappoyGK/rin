@@ -20,6 +20,20 @@ impl RawStr {
         }
     }
 
+    /// 静的文字列リテラルからゼロ確保で構築する（不変・解放不要）。
+    #[inline]
+    pub const fn from_static(s: &'static str) -> Self {
+        if s.is_empty() {
+            Self::empty()
+        } else {
+            // SAFETY: 非空 `&'static str` のポインタは非 NULL でプログラム終了まで有効。
+            Self {
+                ptr: unsafe { NonNull::new_unchecked(s.as_ptr().cast_mut()) },
+                len: s.len(),
+            }
+        }
+    }
+
     /// 既に有効な UTF-8 バイトスライス（`WorkArena` や入力 `&str` 上）から構築する。
     ///
     /// # Safety
@@ -77,6 +91,30 @@ impl RawStr {
         // SAFETY: `s.len()` バイト確保済み。
         unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), ptr.as_ptr(), s.len()) };
         Some(Self { ptr, len: s.len() })
+    }
+
+    /// 2 つの文字列を 1 バイト区切り文字で連結して作業領域へ確保する。
+    pub fn from_work_joined(
+        work: &mut WorkArena,
+        core: &mut AllocCore<'_>,
+        a: &str,
+        sep: u8,
+        b: &str,
+    ) -> Option<Self> {
+        let total = a.len().checked_add(1)?.checked_add(b.len())?;
+        let layout = Layout::from_size_align(total, 1).ok()?;
+        let ptr = work.alloc_raw(core, layout)?;
+        // SAFETY: `total == a.len() + 1 + b.len()` バイト確保済み。
+        unsafe {
+            if !a.is_empty() {
+                std::ptr::copy_nonoverlapping(a.as_ptr(), ptr.as_ptr(), a.len());
+            }
+            ptr.as_ptr().add(a.len()).write(sep);
+            if !b.is_empty() {
+                std::ptr::copy_nonoverlapping(b.as_ptr(), ptr.as_ptr().add(a.len() + 1), b.len());
+            }
+        }
+        Some(Self { ptr, len: total })
     }
 
     /// NUL 終端バイト付きで作業領域へ確保する（C FFI 向け）。

@@ -24,12 +24,50 @@ impl<'a> TypeChecker<'a, '_> {
                 "duplicate defschema name in same unit",
             ));
         }
-        if self.opts.module_name.is_none() && self.env.lookup_root_type(name).is_some() {
-            return Err(self.type_err(
+        if let Some((_, mod_slot, imp_span)) = self.imported_types.get_by(h, |k| k.as_str() == name)
+        {
+            let mpath = self
+                .env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
                 "type.defschema",
+                ErrorKind::Type,
                 span,
-                "cannot redefine existing schema type",
+                format_args!(
+                    "type '{name}' conflicts with imported type from '{mpath}' at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
             ));
+        }
+        if self.opts.module_name.is_none()
+            && let Some((_, orig)) = self.env.lookup_root_type_entry(name)
+        {
+            return match orig {
+                BindingOrigin::Imported {
+                    mod_slot,
+                    span: imp_span,
+                } => {
+                    let mpath = self
+                        .env
+                        .get_module(mod_slot)
+                        .map_or("?", |m| m.name.as_str());
+                    Err(self.core.err_fmt(
+                        "type.defschema",
+                        ErrorKind::Type,
+                        span,
+                        format_args!(
+                            "type '{name}' conflicts with imported type from '{mpath}' at {}:{}",
+                            imp_span.line, imp_span.col
+                        ),
+                    ))
+                }
+                BindingOrigin::Local(_) => Err(self.type_err(
+                    "type.defschema",
+                    span,
+                    "cannot redefine existing schema type",
+                )),
+            };
         }
         let idx = self.wpool.local_schemas.len() as u32;
         if self
@@ -411,12 +449,10 @@ impl<'a> TypeChecker<'a, '_> {
         span: Span,
         rule: &'static str,
     ) -> Result<(), ErrRecorded> {
-        let emit = |core: &mut AllocCore<'_>, msg: &str| -> ErrRecorded {
-            if rule == "expr.defn" {
-                core.err_str("expr.defn", ErrorKind::Runtime, span, msg)
-            } else {
-                core.err_str("expr.def", ErrorKind::Runtime, span, msg)
-            }
+        let rule_id = if rule == "expr.defn" {
+            "expr.defn"
+        } else {
+            "expr.def"
         };
         let h = fnv1a_bytes(name.as_bytes());
         if self
@@ -424,30 +460,89 @@ impl<'a> TypeChecker<'a, '_> {
             .get_by(h, |k| k.as_str() == name)
             .is_some()
         {
-            return Err(emit(self.core, "cannot redefine name in same unit"));
+            return Err(self.core.err_str(
+                rule_id,
+                ErrorKind::Runtime,
+                span,
+                "cannot redefine name in same unit",
+            ));
         }
-        if self.opts.module_name.is_none() && self.env.lookup_root_val(name).is_some() {
-            return Err(emit(self.core, "cannot redefine existing global name"));
+        if let Some((mod_slot, imp_span)) = self.imported_modules.get_by(h, |k| k.as_str() == name)
+        {
+            let mpath = self
+                .env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                rule_id,
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "'{name}' conflicts with module alias for '{mpath}' imported at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            ));
         }
-        if crate::bytecode::static_sym_id(name).is_some() {
-            return Err(if rule == "expr.defn" {
-                self.core.err_fmt(
-                    "expr.defn",
+        if let Some((_, mod_slot, imp_span)) = self.imported_vals.get_by(h, |k| k.as_str() == name)
+        {
+            let mpath = self
+                .env
+                .get_module(mod_slot)
+                .map_or("?", |m| m.name.as_str());
+            return Err(self.core.err_fmt(
+                rule_id,
+                ErrorKind::Runtime,
+                span,
+                format_args!(
+                    "'{name}' conflicts with symbol imported from '{mpath}' at {}:{}",
+                    imp_span.line, imp_span.col
+                ),
+            ));
+        }
+        if self.opts.module_name.is_none() {
+            if let Some((mod_slot, imp_span)) = self.env.lookup_root_import_entry(name) {
+                let mpath = self
+                    .env
+                    .get_module(mod_slot)
+                    .map_or("?", |m| m.name.as_str());
+                return Err(self.core.err_fmt(
+                    rule_id,
                     ErrorKind::Runtime,
                     span,
-                    format_args!("cannot redefine builtin '{name}'"),
-                )
-            } else {
-                self.core.err_fmt(
-                    "expr.def",
-                    ErrorKind::Runtime,
-                    span,
-                    format_args!("cannot redefine builtin '{name}'"),
-                )
-            });
-        }
-        if self.opts.module_name.is_none() && self.env.lookup_module(name).is_some() {
-            return Err(emit(self.core, "cannot redefine loaded module name"));
+                    format_args!(
+                        "'{name}' conflicts with module alias for '{mpath}' imported at {}:{}",
+                        imp_span.line, imp_span.col
+                    ),
+                ));
+            }
+            if let Some((_, orig)) = self.env.lookup_root_val_entry(name) {
+                return match orig {
+                    BindingOrigin::Imported {
+                        mod_slot,
+                        span: imp_span,
+                    } => {
+                        let mpath = self
+                            .env
+                            .get_module(mod_slot)
+                            .map_or("?", |m| m.name.as_str());
+                        Err(self.core.err_fmt(
+                            rule_id,
+                            ErrorKind::Runtime,
+                            span,
+                            format_args!(
+                                "'{name}' conflicts with symbol imported from '{mpath}' at {}:{}",
+                                imp_span.line, imp_span.col
+                            ),
+                        ))
+                    }
+                    BindingOrigin::Local(_) => Err(self.core.err_str(
+                        rule_id,
+                        ErrorKind::Runtime,
+                        span,
+                        "cannot redefine existing global name",
+                    )),
+                };
+            }
         }
         Ok(())
     }
@@ -463,16 +558,10 @@ impl<'a> TypeChecker<'a, '_> {
             let mod_slot = self
                 .imported_modules
                 .get_by(mh, |k| k.as_str() == mname.as_str())
+                .map(|(slot, _)| slot)
                 .or_else(|| {
                     if self.opts.module_name.is_none() {
                         self.env.lookup_root_import(mname.as_str())
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| {
-                    if self.opts.frozen {
-                        self.env.lookup_module(mname.as_str()).map(|(idx, _)| idx)
                     } else {
                         None
                     }
@@ -499,6 +588,13 @@ impl<'a> TypeChecker<'a, '_> {
             .get_by(h, |k| k.as_str() == name.as_str())
         {
             return Ok(WorkSchemaId::Local(lidx));
+        }
+        if let Some((sid, _, _)) = self
+            .imported_types
+            .get_by(h, |k| k.as_str() == name.as_str())
+        {
+            self.add_perm_schema_budget(sid);
+            return Ok(WorkSchemaId::Perm(sid));
         }
         if self.opts.module_name.is_none()
             && let Some(sid) = self.env.lookup_root_type(name.as_str())

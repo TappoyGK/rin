@@ -1,12 +1,12 @@
 //! Issue #61: `text` 改名、浮動小数点表示、テンプレート `"${式}"`、`len`/添字/`slice`/比較高速化の網羅テスト。
 #![cfg(feature = "std-value")]
 
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Schema, Value, ValueTag, eval};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits, Schema, Value, ValueTag, eval};
 
 #[test]
 fn float_display_matches_suz_format() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     for (val, expected) in [
         (0.0_f64, "0.0"),
@@ -153,7 +153,7 @@ fn template_interpolation_escapes_and_errors() {
 
     // deftest のテスト名が text でないときのエラーに text が含まれる
     let report = rin::test::run(
-        &[("test.rin", "(deftest 123 (check true))")],
+        &[("test.rin", "(deftest 123 true)")],
         &[],
         Limits::default(),
     );
@@ -199,7 +199,7 @@ fn text_type_name_len_index_slice_compare_and_sharing() {
     assert!(Schema::parse("string").is_err());
 
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     let tv = b.val_text("abc").unwrap();
     assert_eq!(b.value_ref(tv).tag(), ValueTag::Text);
     assert_eq!(b.value_ref(tv).as_text(), Some("abc"));
@@ -255,9 +255,12 @@ fn text_type_name_len_index_slice_compare_and_sharing() {
     let long = "x".repeat(1000);
     let mut alloc2 = HeapAllocator;
     let mut m = Builder::new(
-        Limits {
-            steps: 10,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                steps: 10,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc2,
     );
@@ -272,9 +275,12 @@ fn text_type_name_len_index_slice_compare_and_sharing() {
     let long2 = "x".repeat(1001);
     let mut alloc3 = HeapAllocator;
     let mut m3 = Builder::new(
-        Limits {
-            steps: 10,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                steps: 10,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc3,
     );

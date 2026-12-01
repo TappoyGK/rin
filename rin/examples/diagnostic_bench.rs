@@ -1,6 +1,6 @@
 //! cargo run --release --example diagnostic_bench -- 2000
 //! 引数は各ケースの反復回数。比較する各コミットで同じソースを使う。
-use rin::{Builder, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, HeapAllocator, Value};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -20,7 +20,7 @@ fn measure(label: &str, iterations: usize, mut run: impl FnMut()) {
 
 fn eval_case(label: &str, source: &str, iterations: usize) {
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     machine.eval("(defn identity (x) x)").unwrap();
     measure(label, iterations, || {
         black_box(machine.eval(black_box(source)).unwrap());
@@ -91,7 +91,7 @@ fn main() {
     );
 
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     for i in 0..500 {
         machine
             .bind(

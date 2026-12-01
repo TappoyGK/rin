@@ -13,9 +13,17 @@ impl EnvState<'_> {
         self.pool.release_val(prev);
     }
 
+    #[inline]
+    pub(super) fn track_host_handle(&mut self, rv: RVal) -> Val {
+        if matches!(rv, RVal::Obj(_)) {
+            self.live_host_handles += 1;
+        }
+        Val(rv)
+    }
+
     pub(super) fn val_text(&mut self, s: &str) -> Result<Val, ErrorRef<'_>> {
         match self.pool.alloc_str(s, Span::default()) {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -31,7 +39,7 @@ impl EnvState<'_> {
             return Err(self.pool.core.error.as_ref());
         }
         match self.pool.alloc_ident(s, Span::default()) {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -50,7 +58,7 @@ impl EnvState<'_> {
                 }
             }
         }
-        Ok(Val(tail))
+        Ok(self.track_host_handle(tail))
     }
 
     pub(super) fn val_array(&mut self, items: &[Val]) -> Result<Val, ErrorRef<'_>> {
@@ -79,7 +87,7 @@ impl EnvState<'_> {
             .alloc_array_owned(rvals.as_slice(), Span::default());
         self.pool.work.rewind(&mut self.pool.core, mark);
         match res {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -110,7 +118,7 @@ impl EnvState<'_> {
             .alloc_tuple_owned(rvals.as_slice(), Span::default());
         self.pool.work.rewind(&mut self.pool.core, mark);
         match res {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -195,7 +203,7 @@ impl EnvState<'_> {
             .alloc_struct_owned(desc, unique_vals.as_slice(), Span::default());
         self.pool.work.rewind(&mut self.pool.core, mark);
         match res {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -214,7 +222,7 @@ impl EnvState<'_> {
             .pool
             .alloc_variant_owned(type_name, variant, data_rval, Span::default())
         {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -222,7 +230,7 @@ impl EnvState<'_> {
     pub(super) fn val_some(&mut self, v: Val) -> Result<Val, ErrorRef<'_>> {
         self.pool.retain_val(v.0);
         match self.pool.alloc_obj(Obj::Some(v.0), Span::default()) {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => {
                 self.pool.release_val(v.0);
                 Err(self.pool.core.error.as_ref())
@@ -233,7 +241,7 @@ impl EnvState<'_> {
     pub(super) fn val_ok(&mut self, v: Val) -> Result<Val, ErrorRef<'_>> {
         self.pool.retain_val(v.0);
         match self.pool.alloc_obj(Obj::Ok(v.0), Span::default()) {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => {
                 self.pool.release_val(v.0);
                 Err(self.pool.core.error.as_ref())
@@ -244,7 +252,7 @@ impl EnvState<'_> {
     pub(super) fn val_err(&mut self, v: Val) -> Result<Val, ErrorRef<'_>> {
         self.pool.retain_val(v.0);
         match self.pool.alloc_obj(Obj::Err(v.0), Span::default()) {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => {
                 self.pool.release_val(v.0);
                 Err(self.pool.core.error.as_ref())
@@ -253,10 +261,16 @@ impl EnvState<'_> {
     }
 
     pub(super) fn release_val(&mut self, v: Val) {
+        if matches!(v.0, RVal::Obj(_)) {
+            self.live_host_handles = self.live_host_handles.saturating_sub(1);
+        }
         self.pool.release_val(v.0);
     }
 
     pub(super) fn retain_val(&mut self, v: Val) {
+        if matches!(v.0, RVal::Obj(_)) {
+            self.live_host_handles += 1;
+        }
         self.pool.retain_val(v.0);
     }
 
@@ -277,7 +291,7 @@ impl EnvState<'_> {
             return Err(self.pool.core.error.as_ref());
         }
         match self.pool.alloc_cons(head.0, tail.0, Span::default()) {
-            Ok(rv) => Ok(Val(rv)),
+            Ok(rv) => Ok(self.track_host_handle(rv)),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -305,7 +319,7 @@ impl EnvState<'_> {
             .alloc_array_owned(rvals.as_slice(), Span::default());
         self.pool.work.rewind(&mut self.pool.core, mark);
         match res {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }
@@ -333,7 +347,7 @@ impl EnvState<'_> {
             .alloc_array_owned(rvals.as_slice(), Span::default());
         self.pool.work.rewind(&mut self.pool.core, mark);
         match res {
-            Ok(id) => Ok(Val(RVal::Obj(id))),
+            Ok(id) => Ok(self.track_host_handle(RVal::Obj(id))),
             Err(_) => Err(self.pool.core.error.as_ref()),
         }
     }

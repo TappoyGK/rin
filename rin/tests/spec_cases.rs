@@ -3,8 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rin::{
-    ArenaAllocator, Builder, Error, ErrorKind, HeapAllocator, Limits, Value, eval, eval_with,
-    eval_with_allocator,
+    ArenaAllocator, Builder, Config, Error, ErrorKind, HeapAllocator, Limits, Permission,
+    Permissions, Value, eval, eval_with, eval_with_allocator,
 };
 
 #[path = "spec_cases/determinism.rs"]
@@ -17,10 +17,15 @@ struct SpecCase {
     error_rule: Option<String>,
     error_message: Option<String>,
     rendered: Option<String>,
+    permissions: Permissions,
+    stdin: Option<String>,
+    args: Option<Vec<String>>,
+    expected_output: Option<String>,
     modules: Vec<(String, String)>,
     setup: Option<String>,
     failing_setup: Option<String>,
     initial_bindings: Vec<(String, String, String)>,
+    input_module: Option<String>,
     source: String,
     limit_spec: String,
     expected_kind: String,
@@ -233,6 +238,7 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum PendingBlock {
         Input,
+        InputModule(String),
         Setup,
         FailingSetup,
         Module(String),
@@ -243,10 +249,15 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
     let mut error_rule = None;
     let mut error_message = None;
     let mut rendered = None;
+    let mut permissions = Permissions::none();
+    let mut stdin = None;
+    let mut args = None;
+    let mut expected_output = None;
     let mut modules = Vec::new();
     let mut setup = None;
     let mut failing_setup = None;
     let mut initial_bindings = Vec::new();
+    let mut input_module = None;
     let mut source = None;
     let mut table_row = None;
     let mut pending: Option<PendingBlock> = None;
@@ -272,6 +283,61 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
                     })
                     .to_string(),
             );
+        } else if let Some(rest) = trimmed.strip_prefix("権限：") {
+            let raw = rest
+                .trim()
+                .strip_prefix('`')
+                .and_then(|s| s.strip_suffix('`'))
+                .unwrap_or_else(|| panic!("{file_label} ({id}): 権限 must use backticks"));
+            for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                match item {
+                    "io" => permissions = permissions.enable(Permission::Io),
+                    other => panic!("{file_label} ({id}): unknown permission '{other}'"),
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("標準入力：") {
+            let raw = rest
+                .trim()
+                .strip_prefix('`')
+                .and_then(|s| s.strip_suffix('`'))
+                .unwrap_or_else(|| panic!("{file_label} ({id}): 標準入力 must use backticks"));
+            let val = eval(raw)
+                .unwrap_or_else(|e| panic!("{file_label} ({id}): invalid 標準入力 expr: {e}"));
+            let Value::Text(s) = val else {
+                panic!("{file_label} ({id}): 標準入力 must evaluate to text");
+            };
+            stdin = Some(s.as_str().to_string());
+        } else if let Some(rest) = trimmed.strip_prefix("引数：") {
+            let raw = rest
+                .trim()
+                .strip_prefix('`')
+                .and_then(|s| s.strip_suffix('`'))
+                .unwrap_or_else(|| panic!("{file_label} ({id}): 引数 must use backticks"));
+            let val =
+                eval(raw).unwrap_or_else(|e| panic!("{file_label} ({id}): invalid 引数 expr: {e}"));
+            let Value::List(items) = val else {
+                panic!("{file_label} ({id}): 引数 must evaluate to (list text)");
+            };
+            let mut parsed_args = Vec::with_capacity(items.len());
+            for item in items.iter() {
+                let Value::Text(s) = item else {
+                    panic!("{file_label} ({id}): 引数 elements must be text");
+                };
+                parsed_args.push(s.as_str().to_string());
+            }
+            args = Some(parsed_args);
+        } else if let Some(rest) = trimmed.strip_prefix("期待出力：") {
+            let raw = rest
+                .trim()
+                .strip_prefix('`')
+                .and_then(|s| s.strip_suffix('`'))
+                .unwrap_or_else(|| panic!("{file_label} ({id}): 期待出力 must use backticks"));
+            let val = eval(raw)
+                .unwrap_or_else(|e| panic!("{file_label} ({id}): invalid 期待出力 expr: {e}"));
+            let Value::Text(s) = val else {
+                panic!("{file_label} ({id}): 期待出力 must evaluate to text");
+            };
+            expected_output = Some(s.as_str().to_string());
         } else if let Some(rest) = trimmed.strip_prefix("初期束縛：") {
             let raw = rest
                 .trim()
@@ -315,6 +381,14 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
                     "{file_label} ({id}): empty module name in heading"
                 );
                 pending = Some(PendingBlock::Module(mod_name.to_string()));
+            } else if let Some(rest) = trimmed.strip_prefix("**入力モジュール `")
+                && let Some(mod_name) = rest.strip_suffix("`：**")
+            {
+                assert!(
+                    !mod_name.is_empty(),
+                    "{file_label} ({id}): empty input module name in heading"
+                );
+                pending = Some(PendingBlock::InputModule(mod_name.to_string()));
             } else if trimmed == "**期待表示：**" {
                 pending = Some(PendingBlock::ExpectedRender);
             } else if trimmed == "**期待結果：**" {
@@ -364,6 +438,14 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
                         source.is_none(),
                         "{file_label} ({id}): duplicate **入力：** block"
                     );
+                    source = Some(block);
+                }
+                PendingBlock::InputModule(name) => {
+                    assert!(
+                        source.is_none(),
+                        "{file_label} ({id}): duplicate input block"
+                    );
+                    input_module = Some(name);
                     source = Some(block);
                 }
                 PendingBlock::Setup => {
@@ -420,10 +502,15 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
         error_rule,
         error_message,
         rendered,
+        permissions,
+        stdin,
+        args,
+        expected_output,
         modules,
         setup,
         failing_setup,
         initial_bindings,
+        input_module,
         source: source.unwrap_or_else(|| panic!("{file_label}: missing ```rin source block")),
         limit_spec,
         expected_kind,
@@ -431,7 +518,7 @@ fn parse_single_case(id: String, lines: &[&str], file_label: &str) -> SpecCase {
     }
 }
 
-fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
+fn evaluate_case(case: &SpecCase) -> (Result<Value, Error>, String) {
     let mut limits = Limits::default();
     let mut arena_bytes = None;
 
@@ -450,7 +537,12 @@ fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
     let needs_builder = !case.modules.is_empty()
         || case.setup.is_some()
         || case.failing_setup.is_some()
-        || !case.initial_bindings.is_empty();
+        || !case.initial_bindings.is_empty()
+        || case.input_module.is_some()
+        || case.permissions != Permissions::none()
+        || case.stdin.is_some()
+        || case.args.is_some()
+        || case.expected_output.is_some();
 
     if needs_builder {
         assert!(
@@ -459,7 +551,25 @@ fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
             case.id
         );
         let mut alloc = HeapAllocator;
-        let mut builder = Builder::new(limits, &mut alloc);
+        let mut builder = Builder::new(
+            Config {
+                limits,
+                permissions: case.permissions,
+                ..Config::default()
+            },
+            &mut alloc,
+        );
+        if let Some(stdin) = &case.stdin {
+            builder
+                .set_stdin(stdin)
+                .unwrap_or_else(|e| panic!("{}: failed to set stdin: {e}", case.id));
+        }
+        if let Some(args) = &case.args {
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            builder
+                .set_args(&arg_refs)
+                .unwrap_or_else(|e| panic!("{}: failed to set args: {e}", case.id));
+        }
         for (mod_name, mod_src) in &case.modules {
             builder
                 .load_module(mod_name, mod_src)
@@ -477,7 +587,18 @@ fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
                 case.id
             );
         }
-        if !case.initial_bindings.is_empty() {
+        if let Some(mod_name) = &case.input_module {
+            assert!(
+                case.initial_bindings.is_empty(),
+                "{}: 初期束縛 cannot be combined with **入力モジュール**",
+                case.id
+            );
+            let res = builder
+                .load_module(mod_name, &case.source)
+                .map(|()| Value::Void);
+            let output = builder.take_output();
+            (res, output)
+        } else if !case.initial_bindings.is_empty() {
             let mut machine = builder.freeze().expect("freeze");
             let evaluated: Vec<(String, String, Value)> = case
                 .initial_bindings
@@ -496,21 +617,31 @@ fn evaluate_case(case: &SpecCase) -> Result<Value, Error> {
                 .iter()
                 .map(|(k, t, v)| (k.as_str(), t.as_str(), v.clone()))
                 .collect();
-            machine.eval_with(&case.source, &refs)
+            let res = machine.eval_with(&case.source, &refs);
+            let output = machine.take_output();
+            (res, output)
         } else {
-            builder.eval(&case.source)
+            let res = builder.eval(&case.source);
+            let output = builder.take_output();
+            (res, output)
         }
     } else if let Some(cap) = arena_bytes {
         let mut backing = vec![0u8; cap];
         let mut arena = ArenaAllocator::new(&mut backing);
-        eval_with_allocator(&case.source, &[], limits, &mut arena)
+        (
+            eval_with_allocator(&case.source, &[], limits, &mut arena),
+            String::new(),
+        )
     } else {
-        eval_with(&case.source, &[], limits)
+        (eval_with(&case.source, &[], limits), String::new())
     }
 }
 
 fn run_case(case: &SpecCase) {
-    let result = evaluate_case(case);
+    let (result, output) = evaluate_case(case);
+    if let Some(expected_output) = &case.expected_output {
+        assert_eq!(&output, expected_output, "{}: output mismatch", case.id);
+    }
     if let Err(err) = &result {
         if let Some(expected) = &case.rendered {
             assert_eq!(

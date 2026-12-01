@@ -17,6 +17,8 @@ Rin では [言語仕様](spec.md) の `[eval.cost-resources]` に従い、ス�
 | 文法・型・値・評価規則・資源制限・決定性 | [言語仕様](spec.md) |
 | 値検証用スキーマ言語の文法と規則 | [スキーマ仕様](schema.md) |
 | Rust API および C FFI API・所有権・エラー記録 | [API 仕様](api.md) |
+| 共通 CLI 規則・`rin run`・`rin repl`・`rin replay` | [CLI 仕様](cli.md) |
+| 実行記録のモデル・再現境界・専用 S 式データ形式・上限・再生検証規則 | [実行記録・再生仕様](recording.md) |
 | 整形規則・CLI・AST 保存 | [フォーマッタ仕様](fmt.md) |
 | テストの実行・CLI・JSON 出力 | [テストツール仕様](testing.md) |
 | `sin`・`cos` の計算手順・定数・テスト値（Suz との共有正本） | [数学関数の決定的な計算手順](math-spec.md) |
@@ -30,10 +32,10 @@ Rin では [言語仕様](spec.md) の `[eval.cost-resources]` に従い、ス�
 
 | 接頭辞 | 定義する文書と役割 |
 |---|---|
-| `src.`・`type.`・`value.`・`expr.`・`pat.`・`op.`・`fn.`・`eval.`・`env.`・`compile.`・`error.`・`host.` | [言語仕様](spec.md)：字句・構文・型・値・式・パターン・演算・組み込み関数・評価・環境・コンパイル・エラー・ホスト境界 |
+| `src.`・`type.`・`value.`・`expr.`・`pat.`・`op.`・`fn.`・`io.`・`eval.`・`env.`・`compile.`・`error.`・`host.` | [言語仕様](spec.md)：字句・構文・型・値・式・パターン・演算・組み込み関数・標準入出力・評価・環境・コンパイル・エラー・ホスト境界 |
 | `schema.` | [スキーマ仕様](schema.md)：スキーマ検証 |
 | `fmt.` | [フォーマッタ仕様](fmt.md)：整形・AST 保存 |
-| `test.` | [言語仕様](spec.md)（`[test.deftest]`・`[test.check]`・`[test.result]`）および [テストツール仕様](testing.md)（`[test.modules]`） |
+| `test.` | [言語仕様](spec.md)（`[test.deftest]`・`[test.assert]`・`[test.result]`）および [テストツール仕様](testing.md)（`[test.modules]`） |
 
 規則IDの改名・移動・参照の扱いは [共通基準 §4](https://github.com/TappoyGK/suzrin/blob/main/docs/spec-writing-common.md#4-規則idの運用原則) に従う。
 

@@ -45,7 +45,7 @@ pub fn format(source: &str) -> Result<String, Error> {
 fn parse(source: &str) -> Result<OwnedAst, Error> {
     match parse_owned(source, false) {
         Ok(exprs) => Ok(exprs),
-        Err(error) if matches!(error.rule(), "test.deftest" | "test.check") => {
+        Err(error) if error.rule() == "test.deftest" => {
             crate::test::validate_source(source)?;
             parse_tests(source)
         }

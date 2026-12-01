@@ -1,11 +1,11 @@
-use crate::{Builder, HeapAllocator, Limits, Schema, Value, ffi};
+use crate::{Builder, Config, HeapAllocator, Schema, Value, ffi};
 
 #[test]
 fn modules_import_export_isolation_and_ffi_call_in() {
     use std::ffi::CString;
 
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     machine
         .load_module(
             "base",
@@ -42,7 +42,7 @@ fn modules_import_export_isolation_and_ffi_call_in() {
     assert!(schema.check(&res).is_ok());
 
     let m = ffi::rin_new(
-        ffi::rin_limits_default(),
+        ffi::rin_config_default(),
         ffi::RinAllocator {
             ctx: std::ptr::null_mut(),
             alloc: None,
@@ -80,7 +80,7 @@ fn duplicate_exports_do_not_leak_on_reload_or_unknown_symbol_error() {
     let mut baseline = None;
     for src in cases {
         let mut alloc = HeapAllocator;
-        let mut builder = Builder::new(Limits::default(), &mut alloc);
+        let mut builder = Builder::new(Config::default(), &mut alloc);
         builder.load_module("m", src).unwrap();
         let live = builder.live_bytes();
         // 成功済みモジュールの再読込はエラーになり、live_bytes も増えない。
@@ -98,12 +98,12 @@ fn duplicate_exports_do_not_leak_on_reload_or_unknown_symbol_error() {
 
     // 複数シンボル混在の重複指定でも同じ公開値と生存バイト数になる。
     let mut alloc_single = HeapAllocator;
-    let mut b_single = Builder::new(Limits::default(), &mut alloc_single);
+    let mut b_single = Builder::new(Config::default(), &mut alloc_single);
     b_single
         .load_module("m", "(def a \"alpha\") (def b [1 2 3]) (export a b)")
         .unwrap();
     let mut alloc_dup = HeapAllocator;
-    let mut b_dup = Builder::new(Limits::default(), &mut alloc_dup);
+    let mut b_dup = Builder::new(Config::default(), &mut alloc_dup);
     b_dup
         .load_module(
             "m",
@@ -122,7 +122,7 @@ fn duplicate_exports_do_not_leak_on_reload_or_unknown_symbol_error() {
         "(def x \"hello\") (export x) (export x missing)",
     ] {
         let mut alloc = HeapAllocator;
-        let mut builder = Builder::new(Limits::default(), &mut alloc);
+        let mut builder = Builder::new(Config::default(), &mut alloc);
         let err = builder.load_module("m", bad_src).unwrap_err();
         assert_eq!(err.rule(), "expr.module");
         assert_eq!(builder.live_bytes(), 0, "leak after error: {bad_src}");

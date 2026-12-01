@@ -21,10 +21,6 @@ impl Runner<'_, '_> {
                     Op::Tick(start, count) => {
                         self.tick(chunk, start, count)?;
                     }
-                    Op::Check(equality) => {
-                        let span = chunk.spans[ip - 1];
-                        self.exec_check(equality, span)?;
-                    }
                     Op::Void => self.stack_push_at(RVal::Void, chunk, ip - 1)?,
                     Op::Int(n) => self.stack_push_at(RVal::Int(n), chunk, ip - 1)?,
                     Op::Float(idx) => {
@@ -49,6 +45,7 @@ impl Runner<'_, '_> {
                         let id = self.pool.alloc_ident(s.as_ref(), span)?;
                         self.stack_push(RVal::Obj(id), span)?;
                     }
+                    Op::Builtin(id) => self.stack_push_at(RVal::Builtin(id), chunk, ip - 1)?,
                     Op::None => self.stack_push_at(RVal::None, chunk, ip - 1)?,
                     Op::EmptyList => self.stack_push_at(RVal::EmptyList, chunk, ip - 1)?,
                     Op::GetLocal(slot) => {
@@ -198,7 +195,18 @@ impl Runner<'_, '_> {
                                     span: chunk.spans[ip - 1],
                                 });
                             }
-                            self.call_builtin_from_stack(b, arg_start, argc, chunk, ip - 1)?;
+                            if matches!(b, BuiltinId::TestAssert | BuiltinId::TestAssertEq) {
+                                self.call_test_assert_from_stack(
+                                    b,
+                                    arg_start,
+                                    argc,
+                                    chunk.spans[ip - 1],
+                                    frame,
+                                    frames.as_slice(),
+                                )?;
+                            } else {
+                                self.call_builtin_from_stack(b, arg_start, argc, chunk, ip - 1)?;
+                            }
                         } else {
                             let span = chunk.spans[ip - 1];
                             let RVal::Obj(id) = callee else {
@@ -304,7 +312,24 @@ impl Runner<'_, '_> {
                                         span,
                                     });
                                 }
-                                self.call_builtin_from_stack(b, arg_start, argc, chunk, ip - 1)?;
+                                if matches!(b, BuiltinId::TestAssert | BuiltinId::TestAssertEq) {
+                                    self.call_test_assert_from_stack(
+                                        b,
+                                        arg_start,
+                                        argc,
+                                        chunk.spans[ip - 1],
+                                        frame,
+                                        frames.as_slice(),
+                                    )?;
+                                } else {
+                                    self.call_builtin_from_stack(
+                                        b,
+                                        arg_start,
+                                        argc,
+                                        chunk,
+                                        ip - 1,
+                                    )?;
+                                }
                             }
                             _ => return Err(self.call_type_error(callee, span)),
                         }
@@ -406,9 +431,9 @@ impl Runner<'_, '_> {
                         let span = chunk.spans[ip - 1];
                         return Err(self.err_runtime("expr.match", span, "non-exhaustive match"));
                     }
-                    Op::Import(id) => {
+                    Op::Import(idx) => {
                         let span = chunk.spans[ip - 1];
-                        self.exec_import(id, span)?;
+                        self.exec_import(chunk, idx, span)?;
                     }
                     Op::Export(idx) => {
                         let span = chunk.spans[ip - 1];

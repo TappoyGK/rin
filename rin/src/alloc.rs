@@ -321,7 +321,7 @@ mod tests {
             .find(|&i| (raw.as_ptr() as usize + i) % 16 == 1)
             .unwrap();
         let mut arena = ArenaAllocator::new(&mut raw[start..]);
-        let mut builder = crate::Builder::new(crate::Limits::default(), &mut arena);
+        let mut builder = crate::Builder::new(crate::Config::default(), &mut arena);
         let val = builder
             .eval_ref("(fold + 0 (map (fn (x) (* x 2)) [1 2 3 4]))")
             .expect("eval should succeed on unaligned arena");

@@ -58,12 +58,51 @@ impl<'a, 'p> Compiler<'a, 'p> {
                     let n_idx = self.intern_sym(name.as_str(), span)?;
                     self.emit(Op::DefFn(n_idx, p_idx), span)?;
                 }
-                ExprKind::Import { name } => {
+                ExprKind::Import(imp) => {
                     if self.frozen {
                         return Err(self.fail_decl("import", span));
                     }
                     self.push_tick_span(span)?;
-                    let idx = self.intern_sym(name.as_str(), span)?;
+                    let imp = imp.as_ref();
+                    let region = self.current_region();
+                    let Some(path) = self.pool.alloc_code_str(region, imp.path.as_str()) else {
+                        return Err(self.fail_oom(span));
+                    };
+                    let kind = match imp.kind {
+                        crate::ast::ImportKind::Tail { alias }
+                        | crate::ast::ImportKind::Alias { alias, .. } => {
+                            let sym_id = self.intern_sym(alias.as_str(), span)?;
+                            crate::bytecode::ImportOpKind::Alias(sym_id)
+                        }
+                        crate::ast::ImportKind::Names(names) => {
+                            let mut list = RawVec::new();
+                            for &item in names.as_slice() {
+                                let Some(raw) =
+                                    self.pool.alloc_code_str(region, item.name.as_str())
+                                else {
+                                    return Err(self.fail_oom(item.span));
+                                };
+                                let sym_id = self.intern_sym(item.name.as_str(), item.span)?;
+                                if self
+                                    .pool
+                                    .push_code(region, &mut list, (raw, sym_id))
+                                    .is_none()
+                                {
+                                    return Err(self.fail_oom(item.span));
+                                }
+                            }
+                            crate::bytecode::ImportOpKind::Names(list)
+                        }
+                        crate::ast::ImportKind::Glob => crate::bytecode::ImportOpKind::Glob,
+                    };
+                    let top = self.scopes.last_mut().unwrap();
+                    let Some(idx) = top.chunk.add_import_spec(
+                        self.pool,
+                        region,
+                        crate::bytecode::ImportOp { path, kind },
+                    ) else {
+                        return Err(self.fail_oom(span));
+                    };
                     self.emit(Op::Import(idx), span)?;
                 }
                 ExprKind::Export { names } => {
@@ -288,9 +327,24 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 self.emit(Op::MakeErr, span)?;
             }
             ExprKind::Field { target, field } => {
-                self.compile_expr_shallow(target.as_ref(), false, depth + 1)?;
-                let f_idx = self.add_string(field.as_str(), span)?;
-                self.emit(Op::GetField(f_idx), span)?;
+                if let ExprKind::Ident(alias) = target.kind
+                    && let Some(export) =
+                        self.resolve_builtin_module_export(alias.as_str(), field.as_str())
+                {
+                    match export {
+                        crate::permissions::RinMathExport::Fn(bid) => {
+                            self.emit_raw(Op::Builtin(bid), span)?;
+                        }
+                        crate::permissions::RinMathExport::ConstF64(val) => {
+                            let idx = self.add_float(val, span)?;
+                            self.emit_raw(Op::Float(idx), span)?;
+                        }
+                    }
+                } else {
+                    self.compile_expr_shallow(target.as_ref(), false, depth + 1)?;
+                    let f_idx = self.add_string(field.as_str(), span)?;
+                    self.emit(Op::GetField(f_idx), span)?;
+                }
             }
             ExprKind::Index { target, index } => {
                 self.compile_expr_shallow(target.as_ref(), false, depth + 1)?;
@@ -412,15 +466,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             ExprKind::Call { callee, args } => {
                 let args = args.as_slice();
-                if let ExprKind::Ident(name) = &callee.kind
-                    && matches!(name.as_str(), "check" | "check_eq")
-                {
-                    for arg in args {
-                        self.compile_expr_shallow(arg, false, depth + 1)?;
-                    }
-                    self.emit(Op::Check(name.as_str() == "check_eq"), span)?;
-                    return Ok(());
-                }
                 if let ExprKind::Ident(op) = &callee.kind
                     && (op.as_str() == "and" || op.as_str() == "or")
                 {

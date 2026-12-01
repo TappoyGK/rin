@@ -1,4 +1,4 @@
-use rin::{Builder, Error, HeapAllocator, Limits, Span, Value, eval};
+use rin::{Builder, Config, Error, HeapAllocator, Span, Value, eval};
 use std::fmt;
 
 #[test]
@@ -91,7 +91,7 @@ fn module_sources_follow_caller_locations() {
     let mb = ";; mb\n(import ma)\n(defn run () -> i64 (+ 1 (ma.fail)))";
     let root = "(import mb)\n(mb.run)";
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     machine.load_module("ma", ma).unwrap();
     machine.load_module("mb", mb).unwrap();
     let error = machine.eval(root).unwrap_err();
@@ -123,7 +123,7 @@ fn module_sources_follow_caller_locations() {
 #[test]
 fn host_tail_builtin_and_compressed_frames_keep_their_meaning() {
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     let source = "(defn fail ((x i64)) -> i64 (/ x 0))\n(defn tail ((x i64)) -> i64 (fail x))";
     machine.load_module("ma", source).unwrap();
     let mut machine = machine.freeze().unwrap();
@@ -185,7 +185,7 @@ fn gutter_uses_only_visible_lines_and_resolves_each_position_once() {
     );
     let root = format!("(import mb)\n{}(mb.run)", "\n".repeat(98));
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     machine.load_module("ma", ma).unwrap();
     machine.load_module("mb", &mb).unwrap();
     let error = machine.eval(&root).unwrap_err();

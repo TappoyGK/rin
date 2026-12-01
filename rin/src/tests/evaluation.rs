@@ -1,10 +1,11 @@
-use crate::{Builder, ErrorKind, HeapAllocator, Limits, Value, eval};
+use crate::{Builder, Config, ErrorKind, HeapAllocator, Limits, Value, eval};
 use std::collections::BTreeMap;
 
 #[test]
 fn arithmetic_and_comptime_sine_table() {
     let src = r#"
-        (map (fn (i) (sin (/ (* 2.0 pi (as_f64 i)) 4.0))) (range 0 4))
+        (import rin:math)
+        (map (fn (i) (math.sin (/ (* 2.0 math.pi (as_f64 i)) 4.0))) (range 0 4))
     "#;
     let Value::List(ref xs) = eval(src).unwrap() else {
         panic!("expected list");
@@ -35,7 +36,7 @@ fn struct_field_index_with_and_match() {
     );
 
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     builder
         .eval(
             r#"
@@ -126,10 +127,13 @@ fn edge_cases_short_circuit_overflow_when_empty_match() {
 fn tail_call_optimization_and_with_eval_order() {
     let mut alloc = HeapAllocator;
     let mut m = Builder::new(
-        Limits {
-            steps: 100_000,
-            depth: 10,
-            memory_bytes: 16 * 1024 * 1024,
+        Config {
+            limits: Limits {
+                steps: 100_000,
+                depth: 10,
+                memory_bytes: 16 * 1024 * 1024,
+            },
+            ..Config::default()
         },
         &mut alloc,
     );
@@ -176,7 +180,7 @@ fn cross_function_tail_calls_and_first_class_and_or() {
     assert_eq!(eval(diff_arity).unwrap(), Value::Int(6));
 
     let mut alloc = HeapAllocator;
-    let mut m = Builder::new(Limits::default(), &mut alloc);
+    let mut m = Builder::new(Config::default(), &mut alloc);
     m.load_module(
         "m",
         r#"

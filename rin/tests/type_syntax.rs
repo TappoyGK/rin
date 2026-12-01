@@ -1,7 +1,7 @@
 #![cfg(feature = "std-value")]
 
 use rin::ffi::RinErrorKind;
-use rin::{Builder, Error, ErrorKind, HeapAllocator, Limits, Span, Value, eval};
+use rin::{Builder, Config, Error, ErrorKind, HeapAllocator, Span, Value, eval};
 
 #[test]
 fn error_kind_type_and_ffi_mapping() {
@@ -15,7 +15,7 @@ fn error_kind_type_and_ffi_mapping() {
 #[test]
 fn defschema_syntax_and_placement() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.load_module("game", "(defschema HitCtx (struct HitCtx (atk i64)))")
         .unwrap();
     let src = r#"
@@ -57,7 +57,7 @@ fn defschema_syntax_and_placement() {
 
     // 凍結後の defschema は env.frozen 構文エラー
     let mut alloc = HeapAllocator;
-    let b = Builder::new(Limits::default(), &mut alloc);
+    let b = Builder::new(Config::default(), &mut alloc);
     let mut m = b.freeze().unwrap();
     let err = m
         .eval("(defschema Frozen (struct Frozen (x i64)))")
@@ -127,15 +127,15 @@ fn typed_defn_fn_and_def_syntax_and_eval() {
         assert_eq!(err.rule(), "type.expr", "{bad}: {err}");
     }
 
-    // 組み込み名の再定義メッセージには名前が含まれる（再レビュー指摘 2）
-    let err = eval("(def pi 1)").unwrap_err();
+    // 暗黙の core 名はトップレベル def で隠蔽でき、同一環境での再定義は [expr.def] で拒否
+    assert_eq!(eval("(def abs 1) abs").unwrap(), Value::Int(1));
+    let err = eval("(def abs 1) (def abs 2)").unwrap_err();
     assert_eq!(err.kind, ErrorKind::Runtime);
     assert_eq!(err.rule(), "expr.def");
-    assert_eq!(err.message, "cannot redefine builtin 'pi'");
 
     // 前の Builder::eval で import したモジュールの型を後続の評価で参照できる（再レビュー指摘 1）
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.load_module(
         "m",
         "(defschema T (struct T (a i64))) (defn mk () -> T T { a: 3 }) (def k 7)",
@@ -167,7 +167,7 @@ fn typed_defn_fn_and_def_syntax_and_eval() {
 
     // 他モジュールの型を値の位置で構築できる（再々レビュー指摘 2）
     let mut alloc2 = HeapAllocator;
-    let mut b2 = Builder::new(Limits::default(), &mut alloc2);
+    let mut b2 = Builder::new(Config::default(), &mut alloc2);
     b2.load_module(
         "game",
         r#"
@@ -248,7 +248,7 @@ fn datum_type_patterns_and_module_variant_pattern() {
 
     // モジュール修飾バリアントパターンが型検査・実行できる
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.load_module(
         "game",
         "(defschema Element (variant Element (Plain) (Fire))) (defn fire () -> Element Element.Fire)",
@@ -266,7 +266,7 @@ fn datum_type_patterns_and_module_variant_pattern() {
 #[test]
 fn host_boundary_type_validation() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.eval("(defschema Ctx (struct Ctx (atk i64)))").unwrap();
     b.eval("(defn dmg ((ctx Ctx) (mult i64)) -> i64 (* ctx.atk mult))")
         .unwrap();
@@ -312,7 +312,7 @@ fn host_boundary_type_validation() {
 #[test]
 fn fn_sig_query_and_preresolved_type_handle_rust_and_ffi() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.load_module(
         "combat",
         r#"
@@ -392,8 +392,8 @@ fn fn_sig_query_and_preresolved_type_handle_rust_and_ffi() {
     {
         let mut ha = HeapAllocator;
         let mut hb = HeapAllocator;
-        let mut a = Builder::new(Limits::default(), &mut ha);
-        let mut b2 = Builder::new(Limits::default(), &mut hb);
+        let mut a = Builder::new(Config::default(), &mut ha);
+        let mut b2 = Builder::new(Config::default(), &mut hb);
         let ta_list = a.resolve_type("(list text)").unwrap();
         let ta_i64 = a.resolve_type("i64").unwrap();
         let _tb_list = b2.resolve_type("(list i64)").unwrap();
@@ -416,7 +416,7 @@ fn fn_sig_query_and_preresolved_type_handle_rust_and_ffi() {
     use rin::ffi::*;
     unsafe {
         let r = rin_new(
-            rin_limits_default(),
+            rin_config_default(),
             RinAllocator {
                 ctx: std::ptr::null_mut(),
                 alloc: None,
@@ -449,7 +449,7 @@ fn fn_sig_query_and_preresolved_type_handle_rust_and_ffi() {
             "type.boundary"
         );
         let r_other = rin_new(
-            rin_limits_default(),
+            rin_config_default(),
             RinAllocator {
                 ctx: std::ptr::null_mut(),
                 alloc: None,
@@ -490,6 +490,7 @@ fn fn_sig_query_and_preresolved_type_handle_rust_and_ffi() {
             .unwrap();
         assert_eq!(sig_c, "((a i64) (b i64)) -> i64");
 
+        assert!(rin_build(r, c"(import m)".as_ptr()).ok);
         assert!(rin_freeze(r));
         let vx = rin_int(r, 3);
         let binding = RinResolvedBinding {

@@ -122,7 +122,7 @@ impl Scope {
         }
     }
 
-    fn find_local(&self, name: &str) -> Option<u32> {
+    pub(super) fn find_local(&self, name: &str) -> Option<u32> {
         if !self.local_names.is_empty() {
             let hash = fnv1a_bytes(name.as_bytes());
             let idx = self.local_names.get_by(hash, |k| k.as_str() == name)?;
@@ -422,6 +422,12 @@ impl<'a, 'p> Compiler<'a, 'p> {
             return Ok(Op::GetLocal(slot));
         }
         let id = self.intern_sym(name.as_str(), span)?;
+        if let Some(&bid) = crate::bytecode::BuiltinId::CORE_ALL.get(id as usize)
+            && (self.unit_shadowed_core & (1u64 << id)) == 0
+            && (self.module.is_some() || self.globals.get(id).is_none())
+        {
+            return Ok(Op::Builtin(bid));
+        }
         Ok(Op::GetGlobal(id))
     }
 

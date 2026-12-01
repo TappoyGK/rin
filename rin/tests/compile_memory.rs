@@ -1,7 +1,7 @@
 //! steps=0でも行う解析・コンパイルのピークメモリを、複数の入力サイズで検証する。
 #[path = "../examples/compile_memory/mod.rs"]
 mod memory;
-use rin::{Builder, ErrorKind, HeapAllocator, Limits};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits};
 
 #[test]
 fn preparation_memory_scales_with_source_size() {
@@ -11,10 +11,13 @@ fn preparation_memory_scales_with_source_size() {
             .collect::<String>();
         let mut alloc = HeapAllocator;
         let mut machine = Builder::new(
-            Limits {
-                steps: 0,
-                memory_bytes: 64 * 1024 * 1024,
-                ..Limits::default()
+            Config {
+                limits: Limits {
+                    steps: 0,
+                    memory_bytes: 64 * 1024 * 1024,
+                    ..Limits::default()
+                },
+                ..Config::default()
             },
             &mut alloc,
         );

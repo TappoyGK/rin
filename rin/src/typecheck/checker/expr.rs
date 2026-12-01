@@ -279,12 +279,8 @@ impl<'a> TypeChecker<'a, '_> {
                                 );
                                 return Err(ErrRecorded);
                             };
-                            self.wpool.alloc_node(
-                                self.work,
-                                self.core,
-                                WorkTypeNode::Perm(vb.ty),
-                                fspan,
-                            )?
+                            let node = self.val_binding_node(vb.ty);
+                            self.wpool.alloc_node(self.work, self.core, node, fspan)?
                         }
                         WorkTypeNode::Schema(sid) => {
                             self.lookup_struct_field_type(sid, f.as_str(), fspan, "expr.field")?
@@ -454,10 +450,10 @@ impl<'a> TypeChecker<'a, '_> {
                 self.check_match(scrutinee.as_ref(), arms.as_slice(), expected, span)
             }
             ExprKind::Call { callee, args } => {
-                // テストモードの特殊呼び出し (`deftest`, `check`, `check_eq`)
+                // テストモードの特殊呼び出し (`deftest`)
                 if self.opts.test_mode
                     && let ExprKind::Ident(cname) = callee.as_ref().kind
-                    && matches!(cname.as_str(), "deftest" | "check" | "check_eq")
+                    && cname.as_str() == "deftest"
                 {
                     return self.check_test_builtin_call(cname.as_str(), args.as_slice(), span);
                 }

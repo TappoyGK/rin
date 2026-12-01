@@ -1,5 +1,5 @@
 //! Suzと同様に、OS文字列のパスを保ったままコマンドとオプションを検査する。
-use rin::Limits;
+use rin::{Limits, Permission, Permissions};
 use std::{collections::BTreeSet, ffi::OsString, path::PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -9,21 +9,48 @@ pub enum Format {
 }
 #[derive(Clone, Copy)]
 pub enum Command {
+    Run,
+    Repl,
     Test,
     Fmt,
+    Replay,
 }
 
 pub enum Action {
     Help(Option<Command>),
     Version,
+    Run(RunOptions),
+    Repl(ReplOptions),
     Execute(Options),
     Format(FmtOptions),
+    Replay(CliReplayOptions),
+}
+
+pub struct CliReplayOptions {
+    pub dump: PathBuf,
+    pub module_paths: Vec<PathBuf>,
+    pub only: Option<usize>,
+    pub allow_hash_mismatch: bool,
+}
+
+pub struct RunOptions {
+    pub script: PathBuf,
+    pub script_args: Vec<String>,
+    pub module_paths: Vec<PathBuf>,
+    pub limits: Limits,
+    pub print_result: bool,
+}
+
+pub struct ReplOptions {
+    pub module_paths: Vec<PathBuf>,
+    pub limits: Limits,
 }
 pub struct Options {
     pub paths: Vec<PathBuf>,
     pub module_paths: Vec<PathBuf>,
     pub filter: Option<String>,
     pub limits: Limits,
+    pub permissions: Permissions,
     pub format: Format,
 }
 
@@ -42,8 +69,11 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
                 Action::Version
             });
         }
+        Some("run") => return parse_run(args),
+        Some("repl") => return parse_repl(args),
         Some("test") => {}
         Some("fmt") => return parse_format(args),
+        Some("replay") => return parse_replay(args),
         _ => return Err(format!("unknown command: {}", first.display())),
     }
     let mut options = Options {
@@ -51,6 +81,7 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
         module_paths: Vec::new(),
         filter: None,
         limits: Limits::default(),
+        permissions: Permissions::none(),
         format: Format::Text,
     };
     let mut seen = BTreeSet::new();
@@ -68,10 +99,13 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
                     continue;
                 }
                 Some(
-                    name @ ("--module-path" | "--filter" | "--steps" | "--depth" | "--memory"
-                    | "--format"),
+                    name @ ("--module-path" | "--allow" | "--filter" | "--steps" | "--depth"
+                    | "--memory" | "--format"),
                 ) => {
-                    if name != "--module-path" && !seen.insert(name.to_string()) {
+                    if name != "--module-path"
+                        && name != "--allow"
+                        && !seen.insert(name.to_string())
+                    {
                         return Err(format!("duplicate {name} option"));
                     }
                     let value = args
@@ -86,6 +120,12 @@ pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Action, String>
                         .to_str()
                         .ok_or_else(|| format!("expected UTF-8 text after {name}"))?;
                     match name {
+                        "--allow" => match text {
+                            "io" => {
+                                options.permissions = options.permissions.enable(Permission::Io)
+                            }
+                            _ => return Err(format!("unknown permission after --allow: {text}")),
+                        },
                         "--filter" => options.filter = Some(text.into()),
                         "--steps" => {
                             options.limits.steps =
@@ -184,6 +224,227 @@ fn parse_format(mut args: impl Iterator<Item = OsString>) -> Result<Action, Stri
         paths,
         check,
         stdin,
+    }))
+}
+
+fn parse_run(mut args: impl Iterator<Item = OsString>) -> Result<Action, String> {
+    let mut script: Option<PathBuf> = None;
+    let mut script_args: Vec<String> = Vec::new();
+    let mut module_paths: Vec<PathBuf> = Vec::new();
+    let mut limits = Limits::default();
+    let mut print_result = false;
+    let mut help = false;
+    let mut seen = BTreeSet::new();
+
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--") => {
+                for rest in args {
+                    let s = rest.into_string().map_err(|bad| {
+                        format!("script argument is not valid UTF-8: {}", bad.display())
+                    })?;
+                    script_args.push(s);
+                }
+                break;
+            }
+            Some("--help") if !help => {
+                help = true;
+                continue;
+            }
+            Some("--print-result") if !print_result => {
+                print_result = true;
+                continue;
+            }
+            Some(name @ ("--module-path" | "--steps" | "--depth" | "--memory")) => {
+                if name != "--module-path" && !seen.insert(name.to_string()) {
+                    return Err(format!("duplicate {name} option"));
+                }
+                let value = args
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("expected a value after {name}"))?;
+                if name == "--module-path" {
+                    module_paths.push(value.into());
+                    continue;
+                }
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| format!("expected UTF-8 text after {name}"))?;
+                match name {
+                    "--steps" => {
+                        limits.steps =
+                            count(text).ok_or("expected a nonnegative integer after --steps")?;
+                    }
+                    "--depth" => {
+                        limits.depth =
+                            count(text).ok_or("expected a nonnegative integer after --depth")?;
+                    }
+                    "--memory" => {
+                        limits.memory_bytes = bytes(text)
+                            .ok_or("expected a byte count or K/M/G suffix after --memory")?;
+                    }
+                    _ => unreachable!(),
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("invalid or duplicate option: {}", arg.display()));
+        }
+        if arg.is_empty() {
+            return Err("expected a nonempty script path".into());
+        }
+        if script.is_some() {
+            return Err(format!("unexpected argument: {}", arg.display()));
+        }
+        script = Some(PathBuf::from(arg));
+    }
+
+    if help {
+        return Ok(Action::Help(Some(Command::Run)));
+    }
+    let script =
+        script.ok_or_else(|| format!("missing script path\n{}", crate::help::RUN_USAGE))?;
+    Ok(Action::Run(RunOptions {
+        script,
+        script_args,
+        module_paths,
+        limits,
+        print_result,
+    }))
+}
+
+fn parse_repl(mut args: impl Iterator<Item = OsString>) -> Result<Action, String> {
+    let mut module_paths: Vec<PathBuf> = Vec::new();
+    let mut limits = Limits::default();
+    let mut help = false;
+    let mut seen = BTreeSet::new();
+
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help") if !help => {
+                help = true;
+                continue;
+            }
+            Some(name @ ("--module-path" | "--steps" | "--depth" | "--memory")) => {
+                if name != "--module-path" && !seen.insert(name.to_string()) {
+                    return Err(format!("duplicate {name} option"));
+                }
+                let value = args
+                    .next()
+                    .filter(|v| !v.is_empty())
+                    .ok_or_else(|| format!("expected a value after {name}"))?;
+                if name == "--module-path" {
+                    module_paths.push(value.into());
+                    continue;
+                }
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| format!("expected UTF-8 text after {name}"))?;
+                match name {
+                    "--steps" => {
+                        limits.steps =
+                            count(text).ok_or("expected a nonnegative integer after --steps")?;
+                    }
+                    "--depth" => {
+                        limits.depth =
+                            count(text).ok_or("expected a nonnegative integer after --depth")?;
+                    }
+                    "--memory" => {
+                        limits.memory_bytes = bytes(text)
+                            .ok_or("expected a byte count or K/M/G suffix after --memory")?;
+                    }
+                    _ => unreachable!(),
+                }
+                continue;
+            }
+            _ => {}
+        }
+        if arg.as_encoded_bytes().starts_with(b"-") {
+            return Err(format!("invalid or duplicate option: {}", arg.display()));
+        }
+        return Err(format!("unexpected argument: {}", arg.display()));
+    }
+
+    if help {
+        return Ok(Action::Help(Some(Command::Repl)));
+    }
+    Ok(Action::Repl(ReplOptions {
+        module_paths,
+        limits,
+    }))
+}
+
+fn parse_replay(mut args: impl Iterator<Item = OsString>) -> Result<Action, String> {
+    let mut dump: Option<PathBuf> = None;
+    let mut module_paths = Vec::new();
+    let mut only: Option<usize> = None;
+    let mut allow_hash_mismatch = false;
+    let mut seen = BTreeSet::new();
+    let mut paths_only = false;
+    let mut help = false;
+
+    while let Some(arg) = args.next() {
+        if !paths_only {
+            match arg.to_str() {
+                Some("--") => {
+                    paths_only = true;
+                    continue;
+                }
+                Some("--help") if !help => {
+                    help = true;
+                    continue;
+                }
+                Some("--allow-hash-mismatch") if !allow_hash_mismatch => {
+                    allow_hash_mismatch = true;
+                    continue;
+                }
+                Some(name @ ("--module-path" | "--only")) => {
+                    if name != "--module-path" && !seen.insert(name.to_string()) {
+                        return Err(format!("duplicate {name} option"));
+                    }
+                    let value = args
+                        .next()
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| format!("expected a value after {name}"))?;
+                    if name == "--module-path" {
+                        module_paths.push(value.into());
+                        continue;
+                    }
+                    let text = value
+                        .to_str()
+                        .ok_or_else(|| format!("expected UTF-8 text after {name}"))?;
+                    let n = count(text)
+                        .filter(|&v| v >= 1)
+                        .ok_or_else(|| format!("invalid record number after --only: {text}"))?;
+                    only = Some(n);
+                    continue;
+                }
+                _ => {}
+            }
+            if arg.as_encoded_bytes().starts_with(b"-") {
+                return Err(format!("invalid or duplicate option: {}", arg.display()));
+            }
+        }
+        if arg.is_empty() {
+            return Err("empty dump path".into());
+        }
+        if dump.is_some() {
+            return Err(format!("unexpected extra argument: {}", arg.display()));
+        }
+        dump = Some(arg.into());
+    }
+
+    if help {
+        return Ok(Action::Help(Some(Command::Replay)));
+    }
+    let dump = dump.ok_or_else(|| format!("missing dump file\n{}", crate::help::REPLAY_USAGE))?;
+    Ok(Action::Replay(CliReplayOptions {
+        dump,
+        module_paths,
+        only,
+        allow_hash_mismatch,
     }))
 }
 

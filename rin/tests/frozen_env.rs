@@ -5,15 +5,15 @@ use std::ffi::CStr;
 
 use rin::ffi::{
     RinAllocator, RinBinding, RinErrorKind, rin_as_int, rin_bind, rin_build, rin_call, rin_call_in,
-    rin_drop, rin_eval, rin_eval_with, rin_free, rin_freeze, rin_int, rin_last_error,
-    rin_limits_default, rin_load, rin_new,
+    rin_config_default, rin_drop, rin_eval, rin_eval_with, rin_free, rin_freeze, rin_int,
+    rin_last_error, rin_load, rin_new,
 };
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits, Value};
 
 #[test]
 fn frozen_rejects_declarations_and_module_forms_before_execution() {
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     builder.bind("x", "i64", &Value::Int(10)).unwrap();
     let mut machine = builder.freeze().unwrap();
 
@@ -46,7 +46,7 @@ fn frozen_rejects_declarations_and_module_forms_before_execution() {
 #[test]
 fn non_top_level_declarations_are_syntax_errors_even_during_loading() {
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     for (src, rule) in [
         ("(defn g () -> i64 (def y 1) y)", "expr.def"),
         (
@@ -73,7 +73,7 @@ fn non_top_level_declarations_are_syntax_errors_even_during_loading() {
 #[test]
 fn frozen_exposes_loaded_modules_without_import_and_keeps_isolation() {
     let mut alloc = HeapAllocator;
-    let mut builder = Builder::new(Limits::default(), &mut alloc);
+    let mut builder = Builder::new(Config::default(), &mut alloc);
     builder
         .load_module(
             "math_mod",
@@ -89,12 +89,28 @@ fn frozen_exposes_loaded_modules_without_import_and_keeps_isolation() {
     assert_eq!(iso_err.kind, ErrorKind::Type);
     assert_eq!(iso_err.rule(), "expr.name");
 
+    builder
+        .load_module("hidden_mod", "(def secret_val 7) (export secret_val)")
+        .unwrap();
+    // 読み込み段階で大域 import したモジュールのみ凍結後へ引き継がれる。
+    builder.eval("(import math_mod)").unwrap();
+
     let mut machine = builder.freeze().unwrap();
 
-    // 実行段階では import なしで公開シンボルを参照できる。
+    // 実行段階では読み込み段階で大域 import したモジュールの公開シンボルを参照できる。
     assert_eq!(
         machine.eval("(math_mod.add math_mod.base_val 2)").unwrap(),
         Value::Int(42)
+    );
+
+    // 読み込んだだけで大域 import していないモジュールは凍結後も参照できない。
+    let unimp_err = machine.eval("hidden_mod.secret_val").unwrap_err();
+    assert_eq!(unimp_err.kind, ErrorKind::Type);
+    assert_eq!(unimp_err.rule(), "expr.name");
+    assert!(
+        !unimp_err.message.contains("did you mean"),
+        "未 import モジュールは候補に含まれないこと: {}",
+        unimp_err.message
     );
 
     // 非公開シンボルは依然として参照できない。
@@ -102,7 +118,7 @@ fn frozen_exposes_loaded_modules_without_import_and_keeps_isolation() {
     assert_eq!(priv_err.kind, ErrorKind::Type);
     assert_eq!(priv_err.rule(), "expr.module");
 
-    // 凍結時の未定義名候補には読み込み済みモジュール名も含まれる。
+    // 凍結時の未定義名候補には大域 import 済みのモジュール別名が含まれる。
     let hint_err = machine.eval("math_mo").unwrap_err();
     assert_eq!(hint_err.rule(), "expr.name");
     assert!(
@@ -116,9 +132,12 @@ fn frozen_exposes_loaded_modules_without_import_and_keeps_isolation() {
 fn eval_with_temporary_bindings_do_not_mutate_or_leak() {
     let mut alloc = HeapAllocator;
     let mut builder = Builder::new(
-        Limits {
-            memory_bytes: 32_768,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                memory_bytes: 32_768,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc,
     );
@@ -191,7 +210,7 @@ fn c_ffi_freeze_blocks_mutations_and_enables_direct_module_access() {
         alloc: None,
         dealloc: None,
     };
-    let m = rin_new(rin_limits_default(), alloc);
+    let m = rin_new(rin_config_default(), alloc);
     assert!(!m.is_null());
 
     unsafe {
@@ -239,6 +258,8 @@ fn c_ffi_freeze_blocks_mutations_and_enables_direct_module_access() {
         );
 
         // 凍結（2 回目も冪等に成功）
+        // 凍結前の rin_build で大域 import したモジュールは凍結後も参照できる
+        assert!(rin_build(m, c"(import mod_a)".as_ptr()).ok);
         assert!(rin_freeze(m));
         assert!(rin_last_error(m).is_null());
         assert!(rin_freeze(m));

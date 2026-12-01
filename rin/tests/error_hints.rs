@@ -1,4 +1,4 @@
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Value, eval};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Value, eval};
 
 fn hint(source: &str) -> String {
     let error = eval(source).unwrap_err();
@@ -60,7 +60,7 @@ fn local_scope_and_closures() {
         "unknown name 'damge'"
     );
     let mut alloc = HeapAllocator;
-    let mut m = Builder::new(Limits::default(), &mut alloc);
+    let mut m = Builder::new(Config::default(), &mut alloc);
     let err = m
         .eval("(def saved (let (damage 1) (fn () damge)))")
         .unwrap_err();
@@ -71,10 +71,7 @@ fn local_scope_and_closures() {
 
 #[test]
 fn globals_builtins_modules_and_private_names() {
-    assert_eq!(
-        hint("strt"),
-        "unknown name 'strt'; did you mean 'sort', 'sqrt'?"
-    );
+    assert_eq!(hint("strt"), "unknown name 'strt'; did you mean 'sort'?");
     assert_eq!(hint("rang"), "unknown name 'rang'; did you mean 'range'?");
     assert_eq!(
         hint("(def damage 1) damge"),
@@ -82,7 +79,7 @@ fn globals_builtins_modules_and_private_names() {
     );
     assert_eq!(hint("damge (def damage 1)"), "unknown name 'damge'");
     let mut alloc = HeapAllocator;
-    let mut m = Builder::new(Limits::default(), &mut alloc);
+    let mut m = Builder::new(Config::default(), &mut alloc);
     m.load_module(
         "combat",
         "(def damage 1) (defn attack () -> i64 1) (export attack)",
@@ -134,7 +131,7 @@ fn globals_builtins_modules_and_private_names() {
     );
     // モジュール内の未定義名エラーでもモジュール内ローカル名ヒントとモジュール名が出る。
     let mut alloc2 = HeapAllocator;
-    let mut m2 = Builder::new(Limits::default(), &mut alloc2);
+    let mut m2 = Builder::new(Config::default(), &mut alloc2);
     let err = m2
         .load_module("other", "(def damage 2) (defn fail () -> i64 damge)")
         .unwrap_err();
@@ -186,7 +183,7 @@ fn field_and_export_lists_are_sorted_and_bounded() {
         expected
     );
     let mut alloc = HeapAllocator;
-    let mut m = Builder::new(Limits::default(), &mut alloc);
+    let mut m = Builder::new(Config::default(), &mut alloc);
     m.load_module("empty", "(export)").unwrap();
     let defs = (0..19)
         .rev()
@@ -208,7 +205,7 @@ fn field_and_export_lists_are_sorted_and_bounded() {
 #[test]
 fn interned_names_from_failed_eval_do_not_become_global_hints() {
     let mut alloc = HeapAllocator;
-    let mut m = Builder::new(Limits::default(), &mut alloc);
+    let mut m = Builder::new(Config::default(), &mut alloc);
     // Interning an unexecuted definition does not make it a known global.
     for _ in 0..3 {
         let err = m.eval("(let (damage 2) damge) (def damge 1)").unwrap_err();

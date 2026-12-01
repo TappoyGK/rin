@@ -35,6 +35,8 @@ pub(crate) fn needs_name_candidates(name: &str) -> bool {
 }
 
 /// スタック上の固定配列だけで編集距離の上位 3 候補を選び、`out` へ直接書き出す（システムヒープ不使用）。
+#[cold]
+#[inline(never)]
 pub(crate) fn write_suggest<'a>(
     out: &mut (impl Write + ?Sized),
     name: &str,

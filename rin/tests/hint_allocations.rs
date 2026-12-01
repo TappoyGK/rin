@@ -1,5 +1,5 @@
 //! 遠い候補が増えても距離計算用の確保回数が増えないことを検証する。
-use rin::{Builder, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, HeapAllocator, Value};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
@@ -37,7 +37,7 @@ fn distant_candidates_do_not_allocate_dp_rows() {
     let query = "a".repeat(2000);
     let measure = |bindings: usize| {
         let mut alloc = HeapAllocator;
-        let mut builder = Builder::new(Limits::default(), &mut alloc);
+        let mut builder = Builder::new(Config::default(), &mut alloc);
         for i in 0..bindings {
             builder
                 .bind(
@@ -60,7 +60,7 @@ fn distant_candidates_do_not_allocate_dp_rows() {
 
 fn eval_allocations(source: &str) -> usize {
     let mut alloc = HeapAllocator;
-    let mut machine = Builder::new(Limits::default(), &mut alloc);
+    let mut machine = Builder::new(Config::default(), &mut alloc);
     for _ in 0..5 {
         machine.eval(source).unwrap();
     }

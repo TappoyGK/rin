@@ -181,21 +181,17 @@ impl<'a, 'p> Runner<'a, 'p> {
         chunk: &Chunk,
         ip: usize,
     ) -> Result<RVal, ErrRecorded> {
-        if let Some(mod_id) = self.active_module
-            && let Some(v) = self.modules.env(mod_id).get(id)
-        {
-            self.pool.retain_val(v);
-            return Ok(v);
-        }
-        if let Some(v) = global_slot(self.globals, id) {
-            self.pool.retain_val(v);
-            return Ok(v);
-        }
-        if self.frozen
-            && self.active_module.is_none()
-            && let Some(name) = self.syms.name(id)
-            && let Some(v) = self.modules.get_val(name)
-        {
+        let found = if let Some(mod_id) = self.active_module {
+            self.modules.env(mod_id).get(id).or_else(|| {
+                BuiltinId::CORE_ALL
+                    .get(id as usize)
+                    .copied()
+                    .map(RVal::Builtin)
+            })
+        } else {
+            global_slot(self.globals, id)
+        };
+        if let Some(v) = found {
             self.pool.retain_val(v);
             return Ok(v);
         }
@@ -207,10 +203,6 @@ impl<'a, 'p> Runner<'a, 'p> {
     fn unknown_name(&mut self, id: u32, chunk: &Chunk, ip: usize) -> ErrRecorded {
         let span = chunk.spans[ip];
         let name = self.syms.name(id).unwrap_or("?");
-        let frozen_mod_names = (self.frozen && self.active_module.is_none())
-            .then(|| self.modules.loaded_names())
-            .into_iter()
-            .flatten();
         let active_mod = self.active_module;
         let out = self
             .pool
@@ -224,7 +216,6 @@ impl<'a, 'p> Runner<'a, 'p> {
             chunk
                 .visible_names(ip)
                 .chain(global_bound_names(self.syms, self.globals))
-                .chain(frozen_mod_names)
                 .chain(
                     active_mod
                         .into_iter()
@@ -242,14 +233,6 @@ impl<'a, 'p> Runner<'a, 'p> {
         rule: &'static str,
     ) -> Result<(), ErrRecorded> {
         let name = self.syms.name(id).unwrap_or("?");
-        if id < STATIC_SYM_COUNT {
-            self.pool.release_val(val);
-            return Err(self.err_runtime_fmt(
-                rule,
-                span,
-                format_args!("cannot redefine builtin '{name}'"),
-            ));
-        }
         if let Some(mod_id) = self.active_module {
             if self.modules.env(mod_id).get(id).is_some() {
                 self.pool.release_val(val);
@@ -273,14 +256,6 @@ impl<'a, 'p> Runner<'a, 'p> {
                     rule,
                     span,
                     format_args!("'{name}' is already defined"),
-                ));
-            }
-            if self.modules.get_val(name).is_some() {
-                self.pool.release_val(val);
-                return Err(self.err_runtime_fmt(
-                    rule,
-                    span,
-                    format_args!("'{name}' conflicts with loaded module '{name}'"),
                 ));
             }
             if self

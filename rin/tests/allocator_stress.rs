@@ -1,6 +1,8 @@
 //! 1 バイト刻みの OOM 網羅テスト (`oomsweep`) と 256 KiB スタック上での深さ 100,000 非末尾再帰テスト。
 
-use rin::{ArenaAllocator, Builder, ErrorKind, HeapAllocator, Limits, MemoryConfig, RegionConfig};
+use rin::{
+    ArenaAllocator, Builder, Config, ErrorKind, HeapAllocator, Limits, MemoryConfig, RegionConfig,
+};
 
 #[test]
 fn oom_sweep_every_byte_across_phases() {
@@ -17,9 +19,12 @@ fn oom_sweep_every_byte_across_phases() {
         while limit <= 65_536 {
             let mut alloc = HeapAllocator;
             let mut builder = Builder::new(
-                Limits {
-                    memory_bytes: limit,
-                    ..Limits::default()
+                Config {
+                    limits: Limits {
+                        memory_bytes: limit,
+                        ..Limits::default()
+                    },
+                    ..Config::default()
                 },
                 &mut alloc,
             );
@@ -51,9 +56,12 @@ fn oom_sweep_every_byte_across_phases() {
         while limit <= 65_536 {
             let mut alloc = HeapAllocator;
             let mut builder = Builder::new(
-                Limits {
-                    memory_bytes: limit,
-                    ..Limits::default()
+                Config {
+                    limits: Limits {
+                        memory_bytes: limit,
+                        ..Limits::default()
+                    },
+                    ..Config::default()
                 },
                 &mut alloc,
             );
@@ -83,12 +91,15 @@ fn oom_sweep_every_byte_across_phases() {
         let mut limit = 0usize;
         while limit <= 16_384 {
             let mut alloc = HeapAllocator;
-            let mut b = Builder::with_memory_config(
-                Limits {
-                    memory_bytes: limit,
-                    ..Limits::default()
+            let mut b = Builder::new(
+                Config {
+                    limits: Limits {
+                        memory_bytes: limit,
+                        ..Limits::default()
+                    },
+                    memory: small_mem,
+                    ..Config::default()
                 },
-                small_mem,
                 &mut alloc,
             );
             let mut owned = Vec::new();
@@ -142,9 +153,12 @@ fn oom_sweep_every_byte_across_phases() {
         let mut backing = vec![0u8; 256 * 1024];
         let mut arena = ArenaAllocator::new(&mut backing);
         let mut builder = Builder::new(
-            Limits {
-                memory_bytes: 32 * 1024,
-                ..Limits::default()
+            Config {
+                limits: Limits {
+                    memory_bytes: 32 * 1024,
+                    ..Limits::default()
+                },
+                ..Config::default()
             },
             &mut arena,
         );
@@ -189,10 +203,13 @@ fn deep_non_tail_recursion_100k_on_256kb_stack() {
         .spawn(|| {
             let mut alloc = HeapAllocator;
             let mut builder = Builder::new(
-                Limits {
-                    steps: 5_000_000,
-                    depth: 100_010,
-                    memory_bytes: 128 * 1024 * 1024,
+                Config {
+                    limits: Limits {
+                        steps: 5_000_000,
+                        depth: 100_010,
+                        memory_bytes: 128 * 1024 * 1024,
+                    },
+                    ..Config::default()
                 },
                 &mut alloc,
             );

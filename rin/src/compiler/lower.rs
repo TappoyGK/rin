@@ -291,23 +291,38 @@ impl<'a, 'p> Compiler<'a, 'p> {
                 )?;
             }
             ExprKind::Field { target, field } => {
-                let f_idx = self.add_string(field.as_str(), span)?;
-                self.push_step(
-                    steps,
-                    Step::EmitFlushed {
-                        op: Op::GetField(f_idx),
+                if let ExprKind::Ident(alias) = target.kind
+                    && let Some(export) =
+                        self.resolve_builtin_module_export(alias.as_str(), field.as_str())
+                {
+                    match export {
+                        crate::permissions::RinMathExport::Fn(bid) => {
+                            self.emit_raw(Op::Builtin(bid), span)?;
+                        }
+                        crate::permissions::RinMathExport::ConstF64(val) => {
+                            let idx = self.add_float(val, span)?;
+                            self.emit_raw(Op::Float(idx), span)?;
+                        }
+                    }
+                } else {
+                    let f_idx = self.add_string(field.as_str(), span)?;
+                    self.push_step(
+                        steps,
+                        Step::EmitFlushed {
+                            op: Op::GetField(f_idx),
+                            span,
+                        },
                         span,
-                    },
-                    span,
-                )?;
-                self.push_step(
-                    steps,
-                    Step::Expr {
-                        expr: target.as_ref(),
-                        is_tail: false,
-                    },
-                    target.span,
-                )?;
+                    )?;
+                    self.push_step(
+                        steps,
+                        Step::Expr {
+                            expr: target.as_ref(),
+                            is_tail: false,
+                        },
+                        target.span,
+                    )?;
+                }
             }
             ExprKind::Index { target, index } => {
                 self.push_step(
@@ -459,29 +474,6 @@ impl<'a, 'p> Compiler<'a, 'p> {
             }
             ExprKind::Call { callee, args } => {
                 let args = args.as_slice();
-                if let ExprKind::Ident(name) = &callee.kind
-                    && matches!(name.as_str(), "check" | "check_eq")
-                {
-                    self.push_step(
-                        steps,
-                        Step::EmitFlushed {
-                            op: Op::Check(name.as_str() == "check_eq"),
-                            span,
-                        },
-                        span,
-                    )?;
-                    for arg in args.iter().rev() {
-                        self.push_step(
-                            steps,
-                            Step::Expr {
-                                expr: arg,
-                                is_tail: false,
-                            },
-                            arg.span,
-                        )?;
-                    }
-                    return Ok(());
-                }
                 if let ExprKind::Ident(op) = &callee.kind
                     && (op.as_str() == "and" || op.as_str() == "or")
                 {

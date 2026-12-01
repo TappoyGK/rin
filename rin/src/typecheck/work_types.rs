@@ -280,6 +280,7 @@ impl WorkTypePool {
                         ret: wr,
                     })
                 }
+                PermTypeNode::Builtin(b) => Ok(WorkTypeNode::Builtin(b)),
                 PermTypeNode::Schema(sid) => Ok(WorkTypeNode::Schema(WorkSchemaId::Perm(sid))),
             },
             other => Ok(other),

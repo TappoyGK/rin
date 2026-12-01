@@ -2,12 +2,12 @@
 //! および失敗時の束縛取り消しの網羅テスト。
 #![cfg(feature = "std-value")]
 
-use rin::{ArenaAllocator, Builder, ErrorKind, HeapAllocator, Limits, Value};
+use rin::{ArenaAllocator, Builder, Config, ErrorKind, HeapAllocator, Limits, Value};
 
 #[test]
 fn eval_with_is_strictly_lexical_for_functions_and_closures() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.eval(
         r#"
         (def x 1)
@@ -97,7 +97,7 @@ fn eval_with_is_strictly_lexical_for_functions_and_closures() {
 #[test]
 fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
 
     // def / defn / bind の重複定義
     b.eval("(def a 1) (defn f () -> i64 2)").unwrap();
@@ -116,33 +116,40 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     assert_eq!(e.rule(), "expr.def");
     assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    // 組み込み名の上書き禁止（def / defn / bind / load_module）
-    let e = b.eval("(def map 1)").unwrap_err();
+    // 暗黙の core 名は明示束縛で隠蔽でき、隠蔽後の同名再定義は衝突エラーになる
+    b.eval("(def map 1)").unwrap();
+    let e = b.eval("(def map 2)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.def");
 
-    let e = b.eval("(defn + ((x i64)) -> i64 x)").unwrap_err();
+    b.eval("(defn reverse ((x i64)) -> i64 x)").unwrap();
+    let e = b.eval("(defn reverse ((x i64)) -> i64 x)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.defn");
 
-    let e = b.bind("pi", "i64", &Value::Int(3)).unwrap_err();
+    b.bind("abs", "i64", &Value::Int(3)).unwrap();
+    let e = b.bind("abs", "i64", &Value::Int(4)).unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.def");
     assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    let e = b.load_module("map", "(def x 1)").unwrap_err();
+    // モジュールパスは大域値・組み込み名とは衝突しない（import 時のみ束縛名で検査する）
+    b.load_module("map", "(def x 1)").unwrap();
+    b.load_module("a", "(def x 1)").unwrap();
+    let e = b.eval("(import map)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.module");
-    assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    // 既存大域名と同じ名前の load_module は拒否
-    let e = b.load_module("a", "(def x 1)").unwrap_err();
-    assert_eq!(e.kind, ErrorKind::Runtime);
-    assert_eq!(e.rule(), "expr.module");
-    assert_eq!((e.at.line, e.at.col), (0, 0));
+    // 読み込んだだけで import していないモジュール名は def / defn / bind と衝突しない
+    b.load_module("unimported", "(def hp 100) (export hp)")
+        .unwrap();
+    b.eval("(def unimported 1)").unwrap();
 
-    // 読み込み済みモジュール名と同じ名前の def / defn / bind は import の有無によらず拒否
+    // import したモジュール別名と同じ名前の def / defn / bind は拒否
     b.load_module("game", "(def hp 100) (export hp)").unwrap();
+    b.eval("(import game) (import game)").unwrap();
+    assert_eq!(b.eval("game.hp").unwrap(), Value::Int(100));
+
     let e = b.eval("(def game 1)").unwrap_err();
     assert_eq!(e.kind, ErrorKind::Runtime);
     assert_eq!(e.rule(), "expr.def");
@@ -162,15 +169,14 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     assert_eq!(e.rule(), "expr.module");
     assert_eq!((e.at.line, e.at.col), (0, 0));
 
-    // 同一スコープでの同一モジュールの再 import は許可
-    b.eval("(import game) (import game)").unwrap();
-    assert_eq!(b.eval("game.hp").unwrap(), Value::Int(100));
-
-    // モジュール内の重複定義・組み込み上書き・値↔import 衝突は拒否
+    // モジュール内の重複定義・値↔import 衝突は拒否（core 名の隠蔽自体は許可し、重複のみ拒否）
     let e = b.load_module("dup_m", "(def x 1) (def x 2)").unwrap_err();
     assert_eq!(e.rule(), "expr.def");
     let e = b
-        .load_module("bi_m", "(defn map ((x i64)) -> i64 x)")
+        .load_module(
+            "bi_m",
+            "(defn map ((x i64)) -> i64 x) (defn map ((x i64)) -> i64 x)",
+        )
         .unwrap_err();
     assert_eq!(e.rule(), "expr.defn");
     let e = b
@@ -187,10 +193,12 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
     // 別モジュール同士で同じ定義名（hp / x）を持つことは許可
     b.load_module(
         "mod_a",
-        "(def val 10) (import game) (import game) (export val)",
+        "(import game) (import game) (def val 10) (export val)",
     )
     .unwrap();
     b.load_module("mod_b", "(def val 20) (export val)").unwrap();
+    b.eval("(import mod_a) (import mod_b) (import dup_m)")
+        .unwrap();
     let mut m = b.freeze().unwrap();
     assert_eq!(
         m.eval("(+ mod_a.val mod_b.val dup_m.x)").unwrap(),
@@ -201,7 +209,7 @@ fn duplicate_definitions_builtins_and_module_collisions_are_rejected() {
 #[test]
 fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.load_module("lib", "(def k 9) (export k)").unwrap();
     b.eval("(def keep 7)").unwrap();
     let baseline = b.live_bytes();
@@ -234,9 +242,12 @@ fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
     // ステップ上限超過でも取り消される
     let mut alloc2 = HeapAllocator;
     let mut b2 = Builder::new(
-        Limits {
-            steps: 3,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                steps: 3,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut alloc2,
     );
@@ -250,9 +261,12 @@ fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
     let mut buf = vec![0u8; 64 * 1024];
     let mut arena = ArenaAllocator::new(&mut buf);
     let mut b3 = Builder::new(
-        Limits {
-            memory_bytes: 16 * 1024,
-            ..Limits::default()
+        Config {
+            limits: Limits {
+                memory_bytes: 16 * 1024,
+                ..Limits::default()
+            },
+            ..Config::default()
         },
         &mut arena,
     );
@@ -272,7 +286,7 @@ fn failed_builder_eval_rolls_back_all_added_bindings_without_alloc() {
 #[test]
 fn eval_with_many_bindings_last_wins_hints_and_no_leak() {
     let mut alloc = HeapAllocator;
-    let mut b = Builder::new(Limits::default(), &mut alloc);
+    let mut b = Builder::new(Config::default(), &mut alloc);
     b.eval("(defn sq ((n i64)) -> i64 (* n n))").unwrap();
     let mut m = b.freeze().unwrap();
 

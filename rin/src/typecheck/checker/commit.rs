@@ -18,19 +18,34 @@ impl<'a> TypeChecker<'a, '_> {
 
         if let Some(mname) = mod_name_perm {
             let mut exports_types = RawMap::new();
+            let mut export_type_names = RawVec::<RawStr>::new();
             let mut exports_vals = RawMap::new();
             let mut export_val_names = RawVec::<RawStr>::new();
-            let should_export = |name: &str, has_exp: bool, list: &[(RawStr, Span)]| -> bool {
-                !has_exp || list.iter().any(|(n, _)| n.as_str() == name)
+            let mut export_set: RawMap<RawStr, ()> = RawMap::new();
+            if self.has_export {
+                for i in 0..self.explicit_exports.len() {
+                    let (n, sp) = self.explicit_exports.as_slice()[i];
+                    let h = fnv1a_bytes(n.as_bytes());
+                    if export_set
+                        .insert_work(self.work, self.core, h, n, (), |a, b| {
+                            a.as_str() == b.as_str()
+                        })
+                        .is_none()
+                    {
+                        return Err(oom(self.core, sp));
+                    }
+                }
+            }
+            let should_export = |name: &str, has_exp: bool, set: &RawMap<RawStr, ()>| -> bool {
+                !has_exp
+                    || set
+                        .get_by(fnv1a_bytes(name.as_bytes()), |k| k.as_str() == name)
+                        .is_some()
             };
 
             for i in 0..self.wpool.local_schemas.len() {
                 let ls = self.wpool.local_schemas.as_slice()[i];
-                if should_export(
-                    ls.name.as_str(),
-                    self.has_export,
-                    self.explicit_exports.as_slice(),
-                ) {
+                if should_export(ls.name.as_str(), self.has_export, &export_set) {
                     let sid = ls.perm_id.expect("committed");
                     let name_p = self.env.get_schema(sid).name;
                     let h = fnv1a_bytes(name_p.as_bytes());
@@ -39,19 +54,21 @@ impl<'a> TypeChecker<'a, '_> {
                             a.as_str() == b.as_str()
                         })
                         .is_none()
+                        || export_type_names
+                            .push_perm(self.perm, self.core, name_p)
+                            .is_none()
                     {
                         return Err(oom(self.core, ls.span));
                     }
                 }
             }
+            export_type_names
+                .as_mut_slice()
+                .sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
 
             for i in 0..self.local_defs.len() {
                 let info = self.local_defs.as_slice()[i];
-                if should_export(
-                    info.name.as_str(),
-                    self.has_export,
-                    self.explicit_exports.as_slice(),
-                ) {
+                if should_export(info.name.as_str(), self.has_export, &export_set) {
                     let tid = self
                         .wpool
                         .commit_type(info.ty, self.env, self.perm, self.core, info.span)?;
@@ -87,11 +104,7 @@ impl<'a> TypeChecker<'a, '_> {
 
             for i in 0..self.local_defns.len() {
                 let info = self.local_defns.as_slice()[i];
-                if should_export(
-                    info.name.as_str(),
-                    self.has_export,
-                    self.explicit_exports.as_slice(),
-                ) {
+                if should_export(info.name.as_str(), self.has_export, &export_set) {
                     let vb = self.commit_defn_binding(info)?;
                     let Some(name_p) = RawStr::from_perm(self.perm, self.core, info.name.as_str())
                     else {
@@ -124,6 +137,7 @@ impl<'a> TypeChecker<'a, '_> {
                 ModuleTypeEnv {
                     name: mname,
                     exports_types,
+                    export_type_names,
                     exports_vals,
                     export_val_names,
                 },
@@ -135,6 +149,20 @@ impl<'a> TypeChecker<'a, '_> {
                 let sid = ls.perm_id.expect("committed");
                 self.env
                     .define_root_type(self.perm, self.core, ls.name.as_str(), sid, ls.span)?;
+            }
+            for i in 0..self.imported_type_list.len() {
+                let (tname, sid, mod_slot, ispan) = self.imported_type_list.as_slice()[i];
+                self.env.define_root_type_with_origin(
+                    self.perm,
+                    self.core,
+                    tname.as_str(),
+                    sid,
+                    BindingOrigin::Imported {
+                        mod_slot,
+                        span: ispan,
+                    },
+                    ispan,
+                )?;
             }
             for i in 0..self.local_defs.len() {
                 let info = self.local_defs.as_slice()[i];
@@ -161,6 +189,20 @@ impl<'a> TypeChecker<'a, '_> {
                     info.name.as_str(),
                     vb,
                     info.span,
+                )?;
+            }
+            for i in 0..self.imported_val_list.len() {
+                let (vname, vb, mod_slot, ispan) = self.imported_val_list.as_slice()[i];
+                self.env.define_root_val_with_origin(
+                    self.perm,
+                    self.core,
+                    vname.as_str(),
+                    vb,
+                    BindingOrigin::Imported {
+                        mod_slot,
+                        span: ispan,
+                    },
+                    ispan,
                 )?;
             }
             for i in 0..self.local_imports.len() {

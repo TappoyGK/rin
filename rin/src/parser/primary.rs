@@ -401,10 +401,11 @@ impl Parser<'_, '_, '_> {
             ));
         }
 
-        // 先頭が '.' や '[' に続かない識別子の場合は特殊形式を確認する。
+        // 非予約語の識別子は '.' や隣接 '[' に続かない場合のみ特殊形式を確認する。
+        // '.' や隣接 '[' が続く場合でも、先頭が予約語（特殊形式）なら特殊形式として読む。
         let special = if let WorkTokenKind::Ident(head) = self.peek().kind {
             let next_tok = self.peek_next()?;
-            let is_plain_head = !matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
+            let is_plain_head = (!matches!(next_tok.map(|t| t.kind), Some(WorkTokenKind::Dot))
                 && !matches!(
                     next_tok,
                     Some(WorkToken {
@@ -412,32 +413,25 @@ impl Parser<'_, '_, '_> {
                         attached: true,
                         ..
                     })
-                );
+                ))
+                || crate::lexer::is_keyword(head.as_str());
             if is_plain_head { Some(head) } else { None }
         } else {
             None
         };
 
         if let Some(head) = special {
-            if !self.test_mode && matches!(head.as_str(), "deftest" | "check" | "check_eq") {
-                return Err(if head.as_str() == "deftest" {
-                    self.parse_err(
-                        "test.deftest",
-                        start,
-                        "deftest is only allowed in test files",
-                    )
-                } else {
-                    self.parse_err(
-                        "test.check",
-                        start,
-                        "checks are only allowed inside deftest",
-                    )
-                });
+            if !self.test_mode && head.as_str() == "deftest" {
+                return Err(self.parse_err(
+                    "test.deftest",
+                    start,
+                    "deftest is only allowed in test files",
+                ));
             }
             match head.as_str() {
                 "def" => {
                     self.advance()?; // def
-                    let (name, _) = self.expect_ident("variable name")?;
+                    let (name, _) = self.expect_binding_ident("variable name")?;
                     // `(def name TypeExpr expr)` か `(def name expr)` かを先読みで判定する。
                     let has_type_ann = self.def_has_type_annotation()?;
                     let (ty, ty_depth) = if has_type_ann {
@@ -464,12 +458,8 @@ impl Parser<'_, '_, '_> {
                 }
                 "import" => {
                     self.advance()?; // import
-                    let (name, _) = self.expect_ident("module name")?;
-                    self.expect(WorkTokenKind::RParen, "')'")?;
-                    return Ok(NextStep::HaveExpr(
-                        Expr::new(start, ExprKind::Import { name }),
-                        1,
-                    ));
+                    let expr = self.parse_import(start)?;
+                    return Ok(NextStep::HaveExpr(expr, 1));
                 }
                 "export" => {
                     self.advance()?; // export
@@ -495,7 +485,7 @@ impl Parser<'_, '_, '_> {
                 }
                 "defn" => {
                     self.advance()?; // defn
-                    let (name, _) = self.expect_ident("function name")?;
+                    let (name, _) = self.expect_binding_ident("function name")?;
                     let (params, p_depth) = self.parse_param_list()?;
                     let (ret_ty, r_depth) = self.parse_opt_return_type()?;
                     return self.start_nonempty_body(
@@ -531,7 +521,7 @@ impl Parser<'_, '_, '_> {
                             },
                         );
                     }
-                    let (key, _) = self.expect_ident("binding name")?;
+                    let (key, _) = self.expect_binding_ident("binding name")?;
                     let lf = self.alloc_box(
                         LetBindFrame {
                             start,

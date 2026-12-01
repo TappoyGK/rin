@@ -5,20 +5,16 @@ use std::fmt::Write;
 use super::*;
 
 impl<'a> Builder<'a> {
-    /// 読み込み段階の新しい環境を生成する。
-    pub fn new(limits: Limits, alloc: &'a mut dyn Allocator) -> Self {
-        Self::with_memory_config(limits, MemoryConfig::default(), alloc)
+    /// 実行上限・メモリ領域設定・権限許可集合を指定して読み込み段階の新しい環境を生成する。
+    pub fn new(config: Config, alloc: &'a mut dyn Allocator) -> Self {
+        Self {
+            inner: EnvState::new(config, alloc),
+        }
     }
 
-    /// 3 領域のブロック設定 (`MemoryConfig`) を指定して読み込み段階の環境を生成する。
-    pub fn with_memory_config(
-        limits: Limits,
-        memory: MemoryConfig,
-        alloc: &'a mut dyn Allocator,
-    ) -> Self {
-        Self {
-            inner: EnvState::with_memory_config(limits, memory, alloc),
-        }
+    /// この環境で許可されている権限付き組み込みモジュールの集合を返す。
+    pub fn permissions(&self) -> Permissions {
+        self.inner.permissions
     }
 
     /// 組み込み数学関数で積和融合（FMA）を使うかを設定する。既定は [`MathFma::Strict`]。
@@ -48,6 +44,12 @@ impl<'a> Builder<'a> {
         self.inner.load_module(name, source)
     }
 
+    /// 複数モジュールを依存順（同順位は完全パスの ASCII 辞書順）で一括読み込みする。
+    #[cfg(feature = "std-value")]
+    pub fn load_modules(&mut self, modules: &[(&str, &str)]) -> Result<(), Error> {
+        self.inner.load_modules(modules)
+    }
+
     /// 読み込み段階の環境でソースを評価する（`def`・`defn`・`import` 等を許可する）。
     #[cfg(feature = "std-value")]
     pub fn eval(&mut self, source: &str) -> Result<Value, Error> {
@@ -61,15 +63,48 @@ impl<'a> Builder<'a> {
 
     /// 大域環境と読み込み済みモジュールを凍結し、実行段階の [`Machine`] へ移行する（失敗しない・システムヒープ不使用）。
     pub fn into_machine(mut self) -> Machine<'a> {
+        let (start_live_bytes, replay) = self.inner.begin_setup_op(true);
         self.inner.pool.freeze_perm();
+        if let Some(mut rec) = self.inner.recorder.take() {
+            let rec_res = Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                RVal::Void,
+                &self.inner.pool,
+            )));
+            self.inner.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::Freeze,
+                rec_res,
+                false,
+            );
+            self.inner.recorder = Some(rec);
+        }
         Machine { inner: self.inner }
     }
 
     /// 大域環境と読み込み済みモジュールを凍結し、実行段階の [`Machine`] へ移行する。
     #[cfg(feature = "std-value")]
-    pub fn freeze(self) -> Result<Machine<'a>, Error> {
+    pub fn freeze(mut self) -> Result<Machine<'a>, Error> {
+        let (start_live_bytes, replay) = self.inner.begin_setup_op(true);
         self.check_freeze()?;
-        Ok(self.into_machine())
+        self.inner.pool.freeze_perm();
+        if let Some(mut rec) = self.inner.recorder.take() {
+            let rec_res = Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                RVal::Void,
+                &self.inner.pool,
+            )));
+            self.inner.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::Freeze,
+                rec_res,
+                false,
+            );
+            self.inner.recorder = Some(rec);
+        }
+        Ok(Machine { inner: self.inner })
     }
 
     #[cfg(feature = "std-value")]
@@ -78,11 +113,31 @@ impl<'a> Builder<'a> {
     }
 
     #[cfg(feature = "std-value")]
+    pub(crate) fn new_for_test(config: Config, alloc: &'a mut dyn Allocator) -> Self {
+        let mut inner = EnvState::new(config, alloc);
+        inner.test_env = true;
+        inner.type_env.set_test_env(true);
+        inner.test_failures = Some(crate::test::TestFailureLog::default());
+        Self { inner }
+    }
+
+    #[cfg(feature = "std-value")]
+    pub(crate) fn take_test_failures(&mut self) -> (Vec<crate::test::CheckFailure>, usize) {
+        match self.inner.test_failures.as_mut() {
+            Some(log) => (
+                std::mem::take(&mut log.failures),
+                std::mem::take(&mut log.omitted_failures),
+            ),
+            None => (Vec::new(), 0),
+        }
+    }
+
+    #[cfg(feature = "std-value")]
     pub(crate) fn run_test(
         &mut self,
         setup: &[crate::ast::Expr],
         body: &[crate::ast::Expr],
-    ) -> (Vec<crate::test::CheckFailure>, Result<(), Error>) {
+    ) -> Result<(), Error> {
         self.inner.run_test(setup, body)
     }
 
@@ -98,6 +153,11 @@ impl<'a> Builder<'a> {
 }
 
 impl<'a> Machine<'a> {
+    /// この環境で許可されている権限付き組み込みモジュールの集合を返す。
+    pub fn permissions(&self) -> Permissions {
+        self.inner.permissions
+    }
+
     /// 組み込み数学関数で積和融合（FMA）を使うかを設定する。既定は [`MathFma::Strict`]。
     pub fn set_math_fma(&mut self, mode: MathFma) {
         self.inner.math_fma = mode;
@@ -153,22 +213,447 @@ impl<'a> Machine<'a> {
 }
 
 impl<'a> EnvState<'a> {
-    pub(super) fn with_memory_config(
-        limits: Limits,
-        memory: MemoryConfig,
-        alloc: &'a mut dyn Allocator,
-    ) -> Self {
+    pub(super) fn new(config: Config, alloc: &'a mut dyn Allocator) -> Self {
         Self {
-            limits,
+            config,
+            limits: config.limits,
+            permissions: config.permissions,
+            test_env: false,
             math_fma: MathFma::default(),
-            pool: Pool::with_config(alloc, limits.memory_bytes, memory),
+            pool: Pool::with_config(alloc, config.limits.memory_bytes, config.memory),
             syms: SymTable::new(),
             globals: EnvSlots::new(),
             global_sigs: RawVec::new(),
+            shadowed_global_sigs: RawVec::new(),
             modules: ModuleTable::new(),
-            type_env: TypeEnv::new(),
+            type_env: TypeEnv::with_permissions(config.permissions),
             last_result: RVal::Void,
+            last_steps_left: config.limits.steps,
+            io: IoState::new(),
+            recorder: None,
+            has_started: false,
+            live_host_handles: 0,
+            setup_resource_verified: true,
+            last_op_prev_output_buffered: false,
+            #[cfg(feature = "std-value")]
+            test_failures: None,
         }
+    }
+
+    /// 指定パスの組み込みモジュール（純粋組み込み・許可済み権限付き組み込み・テスト組み込み）を未登録なら登録する。
+    pub(super) fn ensure_builtin_module(&mut self, path: &str) -> Result<(), ErrRecorded> {
+        if self.modules.get_val(path).is_some() {
+            return Ok(());
+        }
+        if path == "rin:core" {
+            return self.register_rin_core();
+        }
+        if path == "rin:math" {
+            return self.register_rin_math();
+        }
+        if path == "rin:text" {
+            return self.register_rin_text();
+        }
+        if path == "rin:test" && self.test_env {
+            return self.register_rin_test();
+        }
+        if let Some(perm) = builtin_module_permission(path)
+            && self.permissions.is_enabled(perm)
+        {
+            return match perm {
+                Permission::Io => self.register_rin_io(),
+            };
+        }
+        Ok(())
+    }
+
+    /// ソース先頭の `import` 列が参照する組み込みモジュールをオンデマンド登録する。
+    pub(super) fn ensure_builtin_modules_for_exprs(
+        &mut self,
+        exprs: &[crate::ast::Expr],
+    ) -> Result<(), ErrRecorded> {
+        for expr in exprs {
+            let crate::ast::ExprKind::Import(imp) = expr.kind else {
+                break;
+            };
+            let path = imp.as_ref().path.as_str();
+            if crate::lexer::is_builtin_module_path(path) {
+                self.ensure_builtin_module(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn register_rin_text(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:text";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 13] = [("", RVal::Void); 13];
+        for (idx, &ename) in RIN_TEXT_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let bid = lookup_rin_text_export(ename).expect("rin:text export");
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
+        let mod_name_raw = RawStr::from_static(name);
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            ModuleTypeEnv {
+                name: mod_name_raw,
+                exports_vals,
+                exports_types: RawMap::new(),
+                export_val_names,
+                export_type_names: RawVec::new(),
+            },
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
+        }
+        Ok(())
+    }
+
+    fn register_rin_test(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:test";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 5] = [("", RVal::Void); 5];
+        for (idx, &ename) in RIN_TEST_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let bid = lookup_rin_test_export(ename).expect("rin:test export");
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
+        let menv = ModuleTypeEnv {
+            name: RawStr::from_static(name),
+            exports_vals,
+            exports_types: RawMap::new(),
+            export_val_names,
+            export_type_names: RawVec::new(),
+        };
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
+        }
+        Ok(())
+    }
+
+    fn register_rin_core(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:core";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); STATIC_SYM_COUNT as usize] =
+            [("", RVal::Void); STATIC_SYM_COUNT as usize];
+        for (idx, &bid) in BuiltinId::CORE_ALL.iter().enumerate() {
+            let ename = bid.name();
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
+        runtime_exports.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        let menv = ModuleTypeEnv {
+            name: RawStr::from_static(name),
+            exports_vals,
+            exports_types: RawMap::new(),
+            export_val_names,
+            export_type_names: RawVec::new(),
+        };
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
+        }
+        Ok(())
+    }
+
+    fn register_rin_math(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:math";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let fn_ty = match self.type_env.alloc_type(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            math_unary_fn_type_node(),
+            Span::default(),
+        ) {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        let fn_sig = math_unary_fn_sig();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 6] = [("", RVal::Void); 6];
+        for (idx, &ename) in RIN_MATH_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let (vb, rval) = match lookup_rin_math_export(ename).expect("rin:math export") {
+                RinMathExport::Fn(bid) => (
+                    ValBinding {
+                        ty: fn_ty,
+                        fn_sig: Some(fn_sig),
+                    },
+                    RVal::Builtin(bid),
+                ),
+                RinMathExport::ConstF64(v) => (
+                    ValBinding {
+                        ty: TY_F64,
+                        fn_sig: None,
+                    },
+                    RVal::Float(v),
+                ),
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, rval);
+        }
+        let menv = ModuleTypeEnv {
+            name: RawStr::from_static(name),
+            exports_vals,
+            exports_types: RawMap::new(),
+            export_val_names,
+            export_type_names: RawVec::new(),
+        };
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
+        }
+        Ok(())
+    }
+
+    fn register_rin_io(&mut self) -> Result<(), ErrRecorded> {
+        let name = "rin:io";
+        let mod_id = self.modules.ensure_module(&mut self.pool, name)?;
+        let snap = self.type_env.snapshot();
+        let mut exports_vals: RawMap<RawStr, ValBinding> = RawMap::new();
+        let mut export_val_names: RawVec<RawStr> = RawVec::new();
+        let mut runtime_exports: [(&str, RVal); 8] = [("", RVal::Void); 8];
+        for (idx, &ename) in RIN_IO_EXPORT_NAMES.iter().enumerate() {
+            if self.syms.intern(&mut self.pool, ename).is_none() {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            let bid = lookup_rin_io_export(ename).expect("rin:io export");
+            let raw = RawStr::from_static(ename);
+            let h = fnv1a_bytes(ename.as_bytes());
+            let vb = ValBinding {
+                ty: ty_for_builtin(bid),
+                fn_sig: None,
+            };
+            if exports_vals
+                .insert_perm(
+                    &mut self.pool.perm,
+                    &mut self.pool.core,
+                    h,
+                    raw,
+                    vb,
+                    |a, b| a.as_str() == b.as_str(),
+                )
+                .is_none()
+                || export_val_names
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, raw)
+                    .is_none()
+            {
+                self.type_env.rollback(snap);
+                return Err(self.pool.core.err_oom(Span::default()));
+            }
+            runtime_exports[idx] = (ename, RVal::Builtin(bid));
+        }
+        let menv = ModuleTypeEnv {
+            name: RawStr::from_static(name),
+            exports_vals,
+            exports_types: RawMap::new(),
+            export_val_names,
+            export_type_names: RawVec::new(),
+        };
+        if let Err(e) = self.type_env.define_module(
+            &mut self.pool.perm,
+            &mut self.pool.core,
+            menv,
+            Span::default(),
+        ) {
+            self.type_env.rollback(snap);
+            return Err(e);
+        }
+        let mod_obj_id = match self
+            .pool
+            .alloc_module_owned(name, &runtime_exports, Span::default())
+        {
+            Ok(id) => id,
+            Err(e) => {
+                self.type_env.rollback(snap);
+                return Err(e);
+            }
+        };
+        if let Some(prev) = self.modules.set_val(mod_id, RVal::Obj(mod_obj_id)) {
+            self.pool.release_val(prev);
+        }
+        Ok(())
     }
 
     #[inline(always)]
@@ -181,7 +666,12 @@ impl<'a> EnvState<'a> {
                 None
             }
         } else {
-            None
+            let idx = sym_id as usize;
+            if idx < self.shadowed_global_sigs.len() {
+                self.shadowed_global_sigs.get_copy(idx)
+            } else {
+                None
+            }
         }
     }
 
@@ -189,20 +679,36 @@ impl<'a> EnvState<'a> {
         &mut self,
         exprs: &[crate::ast::Expr],
     ) -> Result<(), ErrRecorded> {
-        let mut max_idx = None::<usize>;
+        let mut max_dyn = None::<usize>;
+        let mut max_shadow = None::<usize>;
         for e in exprs {
             if let crate::ast::ExprKind::Defn(d) = &e.kind
                 && let Some(sym_id) = self.syms.get(d.name.as_str())
-                && sym_id >= STATIC_SYM_COUNT
             {
-                let idx = (sym_id - STATIC_SYM_COUNT) as usize;
-                max_idx = Some(max_idx.map_or(idx, |m| m.max(idx)));
+                if sym_id >= STATIC_SYM_COUNT {
+                    let idx = (sym_id - STATIC_SYM_COUNT) as usize;
+                    max_dyn = Some(max_dyn.map_or(idx, |m| m.max(idx)));
+                } else {
+                    let idx = sym_id as usize;
+                    max_shadow = Some(max_shadow.map_or(idx, |m| m.max(idx)));
+                }
             }
         }
-        if let Some(target) = max_idx {
+        if let Some(target) = max_dyn {
             while self.global_sigs.len() <= target {
                 if self
                     .global_sigs
+                    .push_perm(&mut self.pool.perm, &mut self.pool.core, None)
+                    .is_none()
+                {
+                    return Err(self.pool.core.err_oom(Span::default()));
+                }
+            }
+        }
+        if let Some(target) = max_shadow {
+            while self.shadowed_global_sigs.len() <= target {
+                if self
+                    .shadowed_global_sigs
                     .push_perm(&mut self.pool.perm, &mut self.pool.core, None)
                     .is_none()
                 {
@@ -217,14 +723,21 @@ impl<'a> EnvState<'a> {
         for e in exprs {
             if let crate::ast::ExprKind::Defn(d) = &e.kind
                 && let Some(sym_id) = self.syms.get(d.name.as_str())
-                && sym_id >= STATIC_SYM_COUNT
             {
-                let idx = (sym_id - STATIC_SYM_COUNT) as usize;
-                if let Some(slot) = self.global_sigs.as_mut_slice().get_mut(idx) {
-                    *slot = self
-                        .type_env
-                        .lookup_root_val(d.name.as_str())
-                        .and_then(|vb| vb.fn_sig);
+                let sig = self
+                    .type_env
+                    .lookup_root_val(d.name.as_str())
+                    .and_then(|vb| vb.fn_sig);
+                if sym_id >= STATIC_SYM_COUNT {
+                    let idx = (sym_id - STATIC_SYM_COUNT) as usize;
+                    if let Some(slot) = self.global_sigs.as_mut_slice().get_mut(idx) {
+                        *slot = sig;
+                    }
+                } else {
+                    let idx = sym_id as usize;
+                    if let Some(slot) = self.shadowed_global_sigs.as_mut_slice().get_mut(idx) {
+                        *slot = sig;
+                    }
                 }
             }
         }
@@ -232,42 +745,61 @@ impl<'a> EnvState<'a> {
 
     #[cfg(feature = "std-value")]
     pub(super) fn bind(&mut self, name: &str, type_expr: &str, value: &Value) -> Result<(), Error> {
-        if self.modules.get_val(name).is_some() {
-            return Err(Error::new(
-                "expr.def",
+        let (start_live_bytes, replay) = self.begin_setup_op(true);
+        let res = self.bind_inner(name, type_expr, value);
+        if let Some(mut rec) = self.recorder.take() {
+            let rec_res = match res {
+                Ok(()) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    RVal::Void,
+                    &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::Bind {
+                    name,
+                    type_expr: crate::record::RecordTypeRef::Str(type_expr),
+                    value: crate::record::RecordValueRef::Owned(value),
+                },
+                rec_res,
+                false,
+            );
+            self.recorder = Some(rec);
+        }
+        res.map_err(|_| self.pool.core.error.to_owned_error())
+    }
+
+    #[cfg(feature = "std-value")]
+    fn bind_inner(
+        &mut self,
+        name: &str,
+        type_expr: &str,
+        value: &Value,
+    ) -> Result<(), ErrRecorded> {
+        if crate::lexer::is_keyword(name) {
+            return Err(self.pool.core.err_fmt(
+                "src.keywords",
                 ErrorKind::Runtime,
                 Span::default(),
-                format!("cannot bind '{name}': conflicts with loaded module '{name}'"),
+                format_args!("cannot bind reserved keyword '{name}'"),
             ));
         }
         let Some(id) = self.syms.intern(&mut self.pool, name) else {
-            return Err(Error::new(
+            return Err(self.pool.core.err_str(
                 "eval.limits",
                 ErrorKind::TooMuchMemory,
                 Span::default(),
                 "memory limit exceeded",
             ));
         };
-        if id < STATIC_SYM_COUNT {
-            return Err(Error::new(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format!("cannot redefine builtin '{name}'"),
-            ));
-        }
         if self.globals.get(id).is_some() {
-            return Err(Error::new(
-                "expr.def",
-                ErrorKind::Runtime,
-                Span::default(),
-                format!("'{name}' is already defined"),
-            ));
+            self.record_bind_conflict(name);
+            return Err(ErrRecorded);
         }
-        let rval = self
-            .pool
-            .import(value, Span::default())
-            .map_err(|_| self.pool.core.error.to_owned_error())?;
+        let rval = self.pool.import(value, Span::default())?;
         let mark = self.pool.work.mark(&self.pool.core);
         let type_snap = self.type_env.snapshot();
         let tid = match (|| {
@@ -290,11 +822,11 @@ impl<'a> EnvState<'a> {
             Ok::<_, ErrRecorded>(tid)
         })() {
             Ok::<_, ErrRecorded>(tid) => tid,
-            Err(_) => {
+            Err(e) => {
                 self.type_env.rollback(type_snap);
                 self.pool.work.rewind(&mut self.pool.core, mark);
                 self.pool.release_val(rval);
-                return Err(self.pool.core.error.to_owned_error());
+                return Err(e);
             }
         };
         self.pool.work.rewind(&mut self.pool.core, mark);
@@ -314,7 +846,7 @@ impl<'a> EnvState<'a> {
         {
             self.type_env.rollback(type_snap);
             self.pool.release_val(rval);
-            return Err(self.pool.core.error.to_owned_error());
+            return Err(ErrRecorded);
         }
         if self
             .globals
@@ -323,57 +855,80 @@ impl<'a> EnvState<'a> {
         {
             self.type_env.rollback(type_snap);
             self.pool.release_val(rval);
-            return Err(self.pool.core.error.to_owned_error());
+            return Err(ErrRecorded);
         }
         Ok(())
     }
 
     #[cfg(feature = "std-value")]
     pub(super) fn eval_building(&mut self, source: &str) -> Result<Value, Error> {
+        let (start_live_bytes, replay) = self.begin_setup_op(true);
+        self.io.reset_output(&mut self.pool);
         let mark = self.pool.work.mark(&self.pool.core);
-        let type_snap = self.type_env.snapshot();
         let res = (|| {
             let exprs =
                 parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
-            check_program_work(
-                exprs.as_slice(),
-                &mut self.type_env,
-                &mut self.pool.perm,
-                &mut self.pool.work,
-                &mut self.pool.core,
-                CheckOptions {
-                    frozen: false,
-                    strict_defn_annotations: true,
-                    module_name: None,
-                    test_mode: false,
-                    commit: true,
-                    extra_bindings: &[],
-                    extra_binding_exprs: &[],
-                },
-            )?;
-            let chunk = compile_program(
-                exprs.as_slice(),
-                None,
-                &mut self.syms,
-                &mut self.pool,
-                &self.globals,
-                false,
-            )?;
-            self.reserve_global_sigs_for_exprs(exprs.as_slice())?;
-            let val = {
-                let mut runner = self.runner(None, false);
-                runner.run_top_chunk(&chunk)?
-            };
-            self.populate_global_sigs_for_exprs(exprs.as_slice());
-            Ok::<_, ErrRecorded>(val)
+            self.ensure_builtin_modules_for_exprs(exprs.as_slice())?;
+            let type_snap = self.type_env.snapshot();
+            let inner = (|| {
+                check_program_work(
+                    exprs.as_slice(),
+                    &mut self.type_env,
+                    &mut self.pool.perm,
+                    &mut self.pool.work,
+                    &mut self.pool.core,
+                    CheckOptions {
+                        frozen: false,
+                        strict_defn_annotations: true,
+                        module_name: None,
+                        test_mode: false,
+                        commit: true,
+                        extra_bindings: &[],
+                        extra_binding_exprs: &[],
+                    },
+                )?;
+                let chunk = compile_program(
+                    exprs.as_slice(),
+                    None,
+                    &mut self.syms,
+                    &mut self.pool,
+                    &self.globals,
+                    false,
+                )?;
+                self.reserve_global_sigs_for_exprs(exprs.as_slice())?;
+                let val = {
+                    let mut runner = self.runner(None, false);
+                    runner.run_top_chunk(&chunk)?
+                };
+                self.populate_global_sigs_for_exprs(exprs.as_slice());
+                Ok::<_, ErrRecorded>(val)
+            })();
+            if inner.is_err() {
+                self.type_env.rollback(type_snap);
+            }
+            inner
         })();
         self.pool.work.rewind(&mut self.pool.core, mark);
+        if let Some(mut rec) = self.recorder.take() {
+            let rec_res = match res {
+                Ok(v) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    v, &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_setup_op(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::SetupOpKindRef::Eval { source },
+                rec_res,
+                true,
+            );
+            self.recorder = Some(rec);
+        }
         let last = match res {
             Ok(v) => v,
-            Err(_) => {
-                self.type_env.rollback(type_snap);
-                return Err(self.pool.core.error.to_owned_error());
-            }
+            Err(_) => return Err(self.pool.core.error.to_owned_error()),
         };
         let exported = self.pool.export(last);
         self.pool.release_val(last);
@@ -386,11 +941,37 @@ impl<'a> EnvState<'a> {
         source: &str,
         bindings: &[(&str, &str, Value)],
     ) -> Result<Value, Error> {
+        let (start_live_bytes, replay) = self.begin_frozen_op(true);
+        self.io.reset_output(&mut self.pool);
         let outer_mark = self.pool.work.mark(&self.pool.core);
         let res = self.eval_frozen_inner(source, bindings);
         self.syms.clear_temp();
         self.pool.work.rewind(&mut self.pool.core, outer_mark);
-        res
+        if let Some(mut rec) = self.recorder.take() {
+            let rec_res = match res {
+                Ok(v) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    v, &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            let kind = if bindings.is_empty() {
+                crate::record::EvalOpKindRef::Eval { source }
+            } else {
+                crate::record::EvalOpKindRef::EvalWith {
+                    source,
+                    bindings: crate::record::RecordBindingsRef::from_owned(bindings),
+                }
+            };
+            self.notify_eval_record(&mut rec, start_live_bytes, replay, kind, rec_res);
+            self.recorder = Some(rec);
+        }
+        let last = match res {
+            Ok(v) => v,
+            Err(_) => return Err(self.pool.core.error.to_owned_error()),
+        };
+        let exported = self.pool.export(last);
+        self.pool.release_val(last);
+        Ok(exported)
     }
 
     #[cfg(feature = "std-value")]
@@ -398,71 +979,64 @@ impl<'a> EnvState<'a> {
         &mut self,
         source: &str,
         bindings: &[(&str, &str, Value)],
-    ) -> Result<Value, Error> {
+    ) -> Result<RVal, ErrRecorded> {
         if bindings.is_empty() {
-            let res = (|| {
-                let exprs =
-                    parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
-                check_program_work(
-                    exprs.as_slice(),
-                    &mut self.type_env,
-                    &mut self.pool.perm,
-                    &mut self.pool.work,
-                    &mut self.pool.core,
-                    CheckOptions {
-                        frozen: true,
-                        strict_defn_annotations: true,
-                        module_name: None,
-                        test_mode: false,
-                        commit: false,
-                        extra_bindings: &[],
-                        extra_binding_exprs: &[],
-                    },
-                )?;
-                let chunk = compile_program(
-                    exprs.as_slice(),
-                    None,
-                    &mut self.syms,
-                    &mut self.pool,
-                    &self.globals,
-                    true,
-                )?;
-                let mut runner = self.runner(None, true);
-                runner.run_top_chunk(&chunk)
-            })();
-            let last = match res {
-                Ok(v) => v,
-                Err(_) => return Err(self.pool.core.error.to_owned_error()),
-            };
-            let exported = self.pool.export(last);
-            self.pool.release_val(last);
-            return Ok(exported);
+            let exprs =
+                parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
+            check_program_work(
+                exprs.as_slice(),
+                &mut self.type_env,
+                &mut self.pool.perm,
+                &mut self.pool.work,
+                &mut self.pool.core,
+                CheckOptions {
+                    frozen: true,
+                    strict_defn_annotations: true,
+                    module_name: None,
+                    test_mode: false,
+                    commit: false,
+                    extra_bindings: &[],
+                    extra_binding_exprs: &[],
+                },
+            )?;
+            let chunk = compile_program(
+                exprs.as_slice(),
+                None,
+                &mut self.syms,
+                &mut self.pool,
+                &self.globals,
+                true,
+            )?;
+            let mut runner = self.runner(None, true);
+            return runner.run_top_chunk(&chunk);
+        }
+        for (bname, _, _) in bindings {
+            if crate::lexer::is_keyword(bname) {
+                return Err(self.pool.core.err_fmt(
+                    "src.keywords",
+                    ErrorKind::Runtime,
+                    Span::default(),
+                    format_args!("cannot bind reserved keyword '{bname}'"),
+                ));
+            }
         }
         let mut extra_exprs = RawVec::<(&str, crate::ast::TypeExpr)>::new();
         for (bname, bty, _) in bindings {
-            let te = match parse_type_expr_work(bty, &mut self.pool.work, &mut self.pool.core) {
-                Ok(te) => te,
-                Err(_) => return Err(self.pool.core.error.to_owned_error()),
-            };
-            if validate_boundary_type_expr(
+            let te = parse_type_expr_work(bty, &mut self.pool.work, &mut self.pool.core)?;
+            validate_boundary_type_expr(
                 &te,
                 &self.type_env,
                 &mut self.pool.work,
                 &mut self.pool.core,
-            )
-            .is_err()
-            {
-                return Err(self.pool.core.error.to_owned_error());
-            }
+            )?;
             if extra_exprs
                 .push_work(&mut self.pool.work, &mut self.pool.core, (*bname, te))
                 .is_none()
             {
-                let _ = self.pool.core.err_oom(Span::default());
-                return Err(self.pool.core.error.to_owned_error());
+                return Err(self.pool.core.err_oom(Span::default()));
             }
         }
-        let (chunk, used) = match (|| {
+        let (chunk, used) = {
             let exprs =
                 parse_program_work(source, &mut self.pool.work, &mut self.pool.core, false)?;
             check_program_work(
@@ -489,10 +1063,7 @@ impl<'a> EnvState<'a> {
                 &self.globals,
                 true,
                 InitialBindingNames::Values(bindings),
-            )
-        })() {
-            Ok(pair) => pair,
-            Err(_) => return Err(self.pool.core.error.to_owned_error()),
+            )?
         };
 
         match used {
@@ -520,7 +1091,7 @@ impl<'a> EnvState<'a> {
                                 for &v in &extra_objs[..extra_len] {
                                     self.pool.release_val(v);
                                 }
-                                return Err(self.pool.core.error.to_owned_error());
+                                return Err(ErrRecorded);
                             }
                             if let Some(slot) =
                                 indices[..count].iter().position(|&b| b as usize == idx)
@@ -531,14 +1102,14 @@ impl<'a> EnvState<'a> {
                                 extra_len += 1;
                             }
                         }
-                        Err(_) => {
+                        Err(e) => {
                             for &v in &used_vals[..count] {
                                 self.pool.release_val(v);
                             }
                             for &v in &extra_objs[..extra_len] {
                                 self.pool.release_val(v);
                             }
-                            return Err(self.pool.core.error.to_owned_error());
+                            return Err(e);
                         }
                     }
                 }
@@ -552,13 +1123,7 @@ impl<'a> EnvState<'a> {
                 for &v in &extra_objs[..extra_len] {
                     self.pool.release_val(v);
                 }
-                let last = match res {
-                    Ok(v) => v,
-                    Err(_) => return Err(self.pool.core.error.to_owned_error()),
-                };
-                let exported = self.pool.export(last);
-                self.pool.release_val(last);
-                Ok(exported)
+                res
             }
             UsedBindings::Many(used_indices) => {
                 let mut used_vals = RawVec::<RVal>::new();
@@ -574,8 +1139,7 @@ impl<'a> EnvState<'a> {
                         )
                         .is_none()
                 {
-                    let _ = self.pool.core.err_oom(Span::default());
-                    return Err(self.pool.core.error.to_owned_error());
+                    return Err(self.pool.core.err_oom(Span::default()));
                 }
 
                 // `used_slice` は参照された束縛の添字列（厳密降順）。
@@ -599,7 +1163,7 @@ impl<'a> EnvState<'a> {
                                 for &v in extra_objs.as_slice() {
                                     self.pool.release_val(v);
                                 }
-                                return Err(self.pool.core.error.to_owned_error());
+                                return Err(ErrRecorded);
                             }
                             if next_slot > 0 && used_slice[next_slot - 1] as usize == idx {
                                 next_slot -= 1;
@@ -616,18 +1180,17 @@ impl<'a> EnvState<'a> {
                                 for &v in extra_objs.as_slice() {
                                     self.pool.release_val(v);
                                 }
-                                let _ = self.pool.core.err_oom(Span::default());
-                                return Err(self.pool.core.error.to_owned_error());
+                                return Err(self.pool.core.err_oom(Span::default()));
                             }
                         }
-                        Err(_) => {
+                        Err(e) => {
                             for &v in used_vals.as_slice() {
                                 self.pool.release_val(v);
                             }
                             for &v in extra_objs.as_slice() {
                                 self.pool.release_val(v);
                             }
-                            return Err(self.pool.core.error.to_owned_error());
+                            return Err(e);
                         }
                     }
                 }
@@ -642,13 +1205,7 @@ impl<'a> EnvState<'a> {
                 for &v in extra_objs.as_slice() {
                     self.pool.release_val(v);
                 }
-                let last = match res {
-                    Ok(v) => v,
-                    Err(_) => return Err(self.pool.core.error.to_owned_error()),
-                };
-                let exported = self.pool.export(last);
-                self.pool.release_val(last);
-                Ok(exported)
+                res
             }
         }
     }
@@ -658,7 +1215,8 @@ impl<'a> EnvState<'a> {
         &mut self,
         setup: &[crate::ast::Expr],
         body: &[crate::ast::Expr],
-    ) -> (Vec<crate::test::CheckFailure>, Result<(), Error>) {
+    ) -> Result<(), Error> {
+        self.io.reset_output(&mut self.pool);
         let mark = self.pool.work.mark(&self.pool.core);
         let mut combined = RawVec::<crate::ast::Expr>::new();
         for &e in setup.iter().chain(body.iter()) {
@@ -668,8 +1226,15 @@ impl<'a> EnvState<'a> {
             {
                 self.pool.work.rewind(&mut self.pool.core, mark);
                 let _ = self.pool.core.err_oom(Span::default());
-                return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
+                return Err(self.pool.core.error.to_owned_error());
             }
+        }
+        if self
+            .ensure_builtin_modules_for_exprs(combined.as_slice())
+            .is_err()
+        {
+            self.pool.work.rewind(&mut self.pool.core, mark);
+            return Err(self.pool.core.error.to_owned_error());
         }
         if check_program_work(
             combined.as_slice(),
@@ -690,7 +1255,7 @@ impl<'a> EnvState<'a> {
         .is_err()
         {
             self.pool.work.rewind(&mut self.pool.core, mark);
-            return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
+            return Err(self.pool.core.error.to_owned_error());
         }
         let chunk = match compile_program_parts(
             setup,
@@ -704,19 +1269,17 @@ impl<'a> EnvState<'a> {
             Ok(chunk) => chunk,
             Err(_) => {
                 self.pool.work.rewind(&mut self.pool.core, mark);
-                return (Vec::new(), Err(self.pool.core.error.to_owned_error()));
+                return Err(self.pool.core.error.to_owned_error());
             }
         };
-        let (failures, result) = {
+        let result = {
             let mut runner = self.runner(None, false);
-            let result = runner
+            runner
                 .run_top_chunk(&chunk)
-                .map(|value| runner.pool.release_val(value));
-            (std::mem::take(&mut runner.check_failures), result)
+                .map(|value| runner.pool.release_val(value))
         };
         self.pool.work.rewind(&mut self.pool.core, mark);
-        let result = result.map_err(|_| self.pool.core.error.to_owned_error());
-        (failures, result)
+        result.map_err(|_| self.pool.core.error.to_owned_error())
     }
 
     #[cfg(feature = "std-value")]
@@ -726,6 +1289,50 @@ impl<'a> EnvState<'a> {
         args: &[Value],
         frozen: bool,
     ) -> Result<Value, Error> {
+        let rec_start = if frozen {
+            Some(self.begin_frozen_op(true))
+        } else {
+            None
+        };
+        let res = self.call_raw(fn_name, args, frozen);
+        if let Some((start_live_bytes, replay)) = rec_start
+            && let Some(mut rec) = self.recorder.take()
+        {
+            let rec_res = match res {
+                Ok(v) => Ok(crate::record::RecordValueRef::Pool(ValueRef::new(
+                    v, &self.pool,
+                ))),
+                Err(_) => Err(self.pool.core.error.as_ref()),
+            };
+            self.notify_eval_record(
+                &mut rec,
+                start_live_bytes,
+                replay,
+                crate::record::EvalOpKindRef::Call {
+                    func: fn_name,
+                    args: crate::record::RecordArgsRef::from_owned(args),
+                },
+                rec_res,
+            );
+            self.recorder = Some(rec);
+        }
+        let val = match res {
+            Ok(v) => v,
+            Err(_) => return Err(self.pool.core.error.to_owned_error()),
+        };
+        let exported = self.pool.export(val);
+        self.pool.release_val(val);
+        Ok(exported)
+    }
+
+    #[cfg(feature = "std-value")]
+    fn call_raw(
+        &mut self,
+        fn_name: &str,
+        args: &[Value],
+        frozen: bool,
+    ) -> Result<RVal, ErrRecorded> {
+        self.io.reset_output(&mut self.pool);
         let Some((sym_id, callee)) = self
             .syms
             .get(fn_name)
@@ -738,24 +1345,31 @@ impl<'a> EnvState<'a> {
                     .begin_msg("expr.name", ErrorKind::Runtime, Span::default());
             let _ = write!(out, "unknown function '{fn_name}'");
             write_suggest(out, fn_name, global_bound_names(&self.syms, &self.globals));
-            return Err(self.pool.core.error.to_owned_error());
+            return Err(ErrRecorded);
         };
-        let fn_sig = self.global_fn_sig(sym_id);
-        self.call_rval(callee, fn_sig, args, frozen)
+        let fn_sig = self.global_fn_sig(sym_id).or_else(|| {
+            if matches!(callee, RVal::Builtin(_)) {
+                return None;
+            }
+            self.type_env
+                .lookup_root_val(fn_name)
+                .and_then(|vb| vb.fn_sig)
+        });
+        self.call_rval_raw(callee, fn_sig, args, frozen)
     }
 
     #[cfg(feature = "std-value")]
-    pub(super) fn call_rval(
+    pub(super) fn call_rval_raw(
         &mut self,
         callee: RVal,
         fn_sig: Option<FnSig>,
         args: &[Value],
         frozen: bool,
-    ) -> Result<Value, Error> {
+    ) -> Result<RVal, ErrRecorded> {
         if let Some(sig) = fn_sig
             && sig.params.len() != args.len()
         {
-            return Err(Error::new(
+            return Err(self.pool.core.err_str(
                 "type.boundary",
                 ErrorKind::Runtime,
                 Span::default(),
@@ -770,12 +1384,12 @@ impl<'a> EnvState<'a> {
             for (idx, arg) in args.iter().enumerate() {
                 match self.pool.import(arg, Span::default()) {
                     Ok(rv) => inline_args[idx] = rv,
-                    Err(_) => {
+                    Err(e) => {
                         for &v in &inline_args[..idx] {
                             self.pool.release_val(v);
                         }
                         self.pool.work.rewind(&mut self.pool.core, mark);
-                        return Err(self.pool.core.error.to_owned_error());
+                        return Err(e);
                     }
                 }
             }
@@ -785,12 +1399,7 @@ impl<'a> EnvState<'a> {
                 .is_none()
             {
                 self.pool.work.rewind(&mut self.pool.core, mark);
-                return Err(Error::new(
-                    "eval.limits",
-                    ErrorKind::TooMuchMemory,
-                    Span::default(),
-                    "memory limit exceeded",
-                ));
+                return Err(self.pool.core.err_oom(Span::default()));
             }
             for arg in args {
                 match self.pool.import(arg, Span::default()) {
@@ -804,20 +1413,15 @@ impl<'a> EnvState<'a> {
                                 self.pool.release_val(v);
                             }
                             self.pool.work.rewind(&mut self.pool.core, mark);
-                            return Err(Error::new(
-                                "eval.limits",
-                                ErrorKind::TooMuchMemory,
-                                Span::default(),
-                                "memory limit exceeded",
-                            ));
+                            return Err(self.pool.core.err_oom(Span::default()));
                         }
                     }
-                    Err(_) => {
+                    Err(e) => {
                         for &v in overflow_args.as_slice() {
                             self.pool.release_val(v);
                         }
                         self.pool.work.rewind(&mut self.pool.core, mark);
-                        return Err(self.pool.core.error.to_owned_error());
+                        return Err(e);
                     }
                 }
             }
@@ -836,7 +1440,7 @@ impl<'a> EnvState<'a> {
                         self.pool.release_val(v);
                     }
                     self.pool.work.rewind(&mut self.pool.core, mark);
-                    return Err(self.pool.core.error.to_owned_error());
+                    return Err(ErrRecorded);
                 }
             }
         }
@@ -851,13 +1455,7 @@ impl<'a> EnvState<'a> {
             res
         };
         self.pool.work.rewind(&mut self.pool.core, mark);
-        let val = match res {
-            Ok(v) => v,
-            Err(_) => return Err(self.pool.core.error.to_owned_error()),
-        };
-        let exported = self.pool.export(val);
-        self.pool.release_val(val);
-        Ok(exported)
+        res
     }
 
     pub(super) fn runner(&mut self, active_module: Option<u32>, frozen: bool) -> Runner<'_, 'a> {
@@ -875,7 +1473,9 @@ impl<'a> EnvState<'a> {
             export_list: None,
             added_globals: RawVec::new(),
             #[cfg(feature = "std-value")]
-            check_failures: Vec::new(),
+            test_failures: self.test_failures.as_mut(),
+            io: &mut self.io,
+            recorder: self.recorder.as_mut(),
             stack: ValueStack::new(),
         }
     }
@@ -883,6 +1483,7 @@ impl<'a> EnvState<'a> {
 
 impl Drop for EnvState<'_> {
     fn drop(&mut self) {
+        self.io.drop_resources(&mut self.pool);
         let last = std::mem::replace(&mut self.last_result, RVal::Void);
         self.pool.release_val(last);
         self.modules.release_all(&mut self.pool);

@@ -63,7 +63,7 @@ fn schema_validation_strict_open_recursive_and_ffi() {
 
     unsafe {
         let m = ffi::rin_new(
-            ffi::rin_limits_default(),
+            ffi::rin_config_default(),
             ffi::RinAllocator {
                 ctx: std::ptr::null_mut(),
                 alloc: None,

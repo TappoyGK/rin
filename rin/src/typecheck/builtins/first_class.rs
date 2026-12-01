@@ -41,6 +41,24 @@ impl<'a> TypeChecker<'_, 'a> {
                 self.wpool
                     .unify(ret, WTY_BOOL, self.env, self.work, self.core, span, rule)
             }
+            BuiltinId::TestAssert => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'assert' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_BOOL, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_VOID, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TestAssertEq => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'assert_eq' expects 2 arguments"));
+                };
+                self.wpool
+                    .unify(*p0, *p1, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_VOID, self.env, self.work, self.core, span, rule)
+            }
             BuiltinId::And | BuiltinId::Or => {
                 if ps.is_empty() {
                     return Err(self.type_err(rule, span, "logical builtin expects >= 1 arg"));
@@ -112,6 +130,205 @@ impl<'a> TypeChecker<'_, 'a> {
                 )?;
                 self.wpool
                     .unify(ret, opt, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::ToText => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'to_text' expects 1 argument"));
+                };
+                if !self.wpool.is_basic6(*p0, self.core, span)? {
+                    return Err(self.type_err(
+                        rule,
+                        span,
+                        "'to_text' expects i64, f64, bool, char, text, or ident",
+                    ));
+                }
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextConcat => {
+                for &p in ps {
+                    self.wpool
+                        .unify(p, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                }
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextJoin => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'join' expects 2 arguments"));
+                };
+                let elem = self.expect_list_elem(*p0, span, rule)?;
+                self.wpool
+                    .unify(elem, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(*p1, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextSplit => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'split' expects 2 arguments"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(*p1, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let lst = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::List(WTY_TEXT),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, lst, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextTrim
+            | BuiltinId::TextTrimStart
+            | BuiltinId::TextTrimEnd
+            | BuiltinId::TextAsciiUpper
+            | BuiltinId::TextAsciiLower => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "text function expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextIncludes | BuiltinId::TextStartsWith | BuiltinId::TextEndsWith => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "text function expects 2 arguments"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(*p1, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_BOOL, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextParseI64 => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'parse_i64' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let opt = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::Option(WTY_I64),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, opt, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TextParseF64 => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'parse_f64' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let opt = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::Option(WTY_F64),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, opt, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::IoPrint | BuiltinId::IoPrintln => self
+                .wpool
+                .unify(ret, WTY_VOID, self.env, self.work, self.core, span, rule),
+            BuiltinId::IoStdin => {
+                if !ps.is_empty() {
+                    return Err(self.type_err(rule, span, "'stdin' expects 0 arguments"));
+                }
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::IoArgs | BuiltinId::IoPositional => {
+                if !ps.is_empty() {
+                    return Err(self.type_err(rule, span, "function expects 0 arguments"));
+                }
+                let lst = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::List(WTY_TEXT),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, lst, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::IoFlag => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'flag' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_BOOL, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::IoOpt => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'opt' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let opt = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::Option(WTY_TEXT),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, opt, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::IoOpts => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'opts' expects 1 argument"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let lst = self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::List(WTY_TEXT),
+                    span,
+                )?;
+                self.wpool
+                    .unify(ret, lst, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TestCaptureOutput => {
+                let [p0] = ps else {
+                    return Err(self.type_err(rule, span, "'capture_output' expects 1 argument"));
+                };
+                let t_any = self.wpool.fresh_var(self.work, self.core, span)?;
+                let exp_thunk = self.make_fn_type(&[], t_any, span)?;
+                self.wpool
+                    .unify(*p0, exp_thunk, self.env, self.work, self.core, span, rule)?;
+                self.wpool
+                    .unify(ret, WTY_TEXT, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TestWithStdin => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'with_stdin' expects 2 arguments"));
+                };
+                self.wpool
+                    .unify(*p0, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let exp_thunk = self.make_fn_type(&[], ret, span)?;
+                self.wpool
+                    .unify(*p1, exp_thunk, self.env, self.work, self.core, span, rule)
+            }
+            BuiltinId::TestWithArgs => {
+                let [p0, p1] = ps else {
+                    return Err(self.type_err(rule, span, "'with_args' expects 2 arguments"));
+                };
+                let elem = self.expect_list_elem(*p0, span, rule)?;
+                self.wpool
+                    .unify(elem, WTY_TEXT, self.env, self.work, self.core, span, rule)?;
+                let exp_thunk = self.make_fn_type(&[], ret, span)?;
+                self.wpool
+                    .unify(*p1, exp_thunk, self.env, self.work, self.core, span, rule)
             }
             BuiltinId::Len => {
                 let [p0] = ps else {
@@ -217,32 +434,6 @@ impl<'a> TypeChecker<'_, 'a> {
                 for body_expr in &args[1..] {
                     let _ = self.check_expr(body_expr, None)?;
                 }
-                Ok(WTY_VOID)
-            }
-            "check" => {
-                if args.len() != 1 {
-                    return Err(self.type_err("test.check", span, "'check' takes 1 argument"));
-                }
-                let t0 = self.check_expr(&args[0], Some(WTY_BOOL))?;
-                self.wpool.unify(
-                    t0,
-                    WTY_BOOL,
-                    self.env,
-                    self.work,
-                    self.core,
-                    args[0].span,
-                    "test.check",
-                )?;
-                Ok(WTY_VOID)
-            }
-            "check_eq" => {
-                if args.len() != 2 {
-                    return Err(self.type_err("test.check", span, "'check_eq' takes 2 arguments"));
-                }
-                let t0 = self.check_expr(&args[0], None)?;
-                let t1 = self.check_expr(&args[1], Some(t0))?;
-                self.wpool
-                    .unify(t0, t1, self.env, self.work, self.core, span, "test.check")?;
                 Ok(WTY_VOID)
             }
             _ => unreachable!(),

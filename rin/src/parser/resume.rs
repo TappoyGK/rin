@@ -406,7 +406,7 @@ impl Parser<'_, '_, '_> {
                         "unterminated let bindings",
                     ));
                 }
-                let (next_key, _) = self.expect_ident("binding name")?;
+                let (next_key, _) = self.expect_binding_ident("binding name")?;
                 lf.as_mut().key = next_key;
                 let sp = lf.as_ref().start;
                 self.push_frame(ParseFrame::LetBindVal(lf), sp)?;

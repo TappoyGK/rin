@@ -296,6 +296,14 @@ impl<'a> TypeChecker<'a, '_> {
         Ok(())
     }
 
+    #[inline]
+    pub(super) fn val_binding_node(&self, ty: TypeId) -> WorkTypeNode {
+        match self.env.get_type(ty) {
+            crate::typecheck::PermTypeNode::Builtin(b) => WorkTypeNode::Builtin(b),
+            _ => WorkTypeNode::Perm(ty),
+        }
+    }
+
     pub(super) fn lookup_value_name(
         &mut self,
         name: &str,
@@ -312,52 +320,46 @@ impl<'a> TypeChecker<'a, '_> {
         if let Some(ty) = self.local_val_map.get_by(h, |k| k.as_str() == name) {
             return Ok(ty);
         }
-        // 3. 永続環境の大域束縛（モジュール内部では参照しない）
-        if self.opts.module_name.is_none()
-            && let Some(vb) = self.env.lookup_root_val(name)
+        // 2.2 同一評価単位で後続に `def` される名前は定義前に `core` 等へフォールバックしない
+        if self
+            .pending_def_names
+            .get_by(h, |k| k.as_str() == name)
+            .is_none()
         {
-            return self
-                .wpool
-                .alloc_node(self.work, self.core, WorkTypeNode::Perm(vb.ty), span);
-        }
-        // 4. 組み込み定数 `pi`
-        if name == "pi" {
-            return Ok(WTY_F64);
-        }
-        // 5. 組み込み関数
-        if let Some(b) = lookup_builtin_by_name(name) {
-            return self
-                .wpool
-                .alloc_node(self.work, self.core, WorkTypeNode::Builtin(b), span);
-        }
-        // 6. import 済みモジュール（凍結環境では読み込み済み全モジュールも参照可）
-        if let Some(slot_idx) = self.imported_modules.get_by(h, |k| k.as_str() == name) {
-            return self.wpool.alloc_node(
-                self.work,
-                self.core,
-                WorkTypeNode::Module(slot_idx),
-                span,
-            );
-        }
-        if self.opts.module_name.is_none()
-            && let Some(slot_idx) = self.env.lookup_root_import(name)
-        {
-            return self.wpool.alloc_node(
-                self.work,
-                self.core,
-                WorkTypeNode::Module(slot_idx),
-                span,
-            );
-        }
-        if self.opts.frozen
-            && let Some((slot_idx, _)) = self.env.lookup_module(name)
-        {
-            return self.wpool.alloc_node(
-                self.work,
-                self.core,
-                WorkTypeNode::Module(slot_idx),
-                span,
-            );
+            // 2.5 非修飾 import された値・モジュール別名
+            if let Some((vb, _, _)) = self.imported_vals.get_by(h, |k| k.as_str() == name) {
+                let node = self.val_binding_node(vb.ty);
+                return self.wpool.alloc_node(self.work, self.core, node, span);
+            }
+            if let Some((slot_idx, _)) = self.imported_modules.get_by(h, |k| k.as_str() == name) {
+                return self.wpool.alloc_node(
+                    self.work,
+                    self.core,
+                    WorkTypeNode::Module(slot_idx),
+                    span,
+                );
+            }
+            // 3. 永続環境の大域束縛・大域 import 別名（モジュール内部では参照しない）
+            if self.opts.module_name.is_none() {
+                if let Some(vb) = self.env.lookup_root_val(name) {
+                    let node = self.val_binding_node(vb.ty);
+                    return self.wpool.alloc_node(self.work, self.core, node, span);
+                }
+                if let Some(slot_idx) = self.env.lookup_root_import(name) {
+                    return self.wpool.alloc_node(
+                        self.work,
+                        self.core,
+                        WorkTypeNode::Module(slot_idx),
+                        span,
+                    );
+                }
+            }
+            // 4. 暗黙の `core` 組み込み関数
+            if let Some(b) = lookup_builtin_by_name(name) {
+                return self
+                    .wpool
+                    .alloc_node(self.work, self.core, WorkTypeNode::Builtin(b), span);
+            }
         }
         use std::fmt::Write as _;
         let out = self
@@ -373,37 +375,27 @@ impl<'a> TypeChecker<'a, '_> {
             .as_slice()
             .iter()
             .map(|(n, _, _)| n.as_str());
-        let builtins_iter = BuiltinId::ALL
+        let imported_vals_iter = self
+            .imported_val_list
+            .as_slice()
             .iter()
-            .map(|b| b.name())
-            .chain(std::iter::once("pi"));
+            .map(|(n, _, _, _)| n.as_str());
+        let builtins_iter = BuiltinId::CORE_ALL.iter().map(|b| b.name());
         if self.opts.module_name.is_none() {
             let root_vals = self.env.iter_root_val_names();
-            if self.opts.frozen {
-                let mods = self.env.iter_module_names();
-                crate::diagnostic::write_suggest(
-                    out,
-                    name,
-                    scopes_iter
-                        .chain(defs_iter)
-                        .chain(defns_iter)
-                        .chain(imports_iter)
-                        .chain(root_vals)
-                        .chain(builtins_iter)
-                        .chain(mods),
-                );
-            } else {
-                crate::diagnostic::write_suggest(
-                    out,
-                    name,
-                    scopes_iter
-                        .chain(defs_iter)
-                        .chain(defns_iter)
-                        .chain(imports_iter)
-                        .chain(root_vals)
-                        .chain(builtins_iter),
-                );
-            }
+            let root_imports = self.env.iter_root_import_names();
+            crate::diagnostic::write_suggest(
+                out,
+                name,
+                scopes_iter
+                    .chain(defs_iter)
+                    .chain(defns_iter)
+                    .chain(imports_iter)
+                    .chain(imported_vals_iter)
+                    .chain(root_vals)
+                    .chain(root_imports)
+                    .chain(builtins_iter),
+            );
         } else {
             crate::diagnostic::write_suggest(
                 out,
@@ -412,6 +404,7 @@ impl<'a> TypeChecker<'a, '_> {
                     .chain(defs_iter)
                     .chain(defns_iter)
                     .chain(imports_iter)
+                    .chain(imported_vals_iter)
                     .chain(builtins_iter),
             );
         }

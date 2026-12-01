@@ -280,7 +280,7 @@ mod tests {
             alloc: None,
             dealloc: Some(count_dealloc),
         };
-        let rin = crate::ffi::rin_new(crate::ffi::rin_limits_default(), alloc);
+        let rin = crate::ffi::rin_new(crate::ffi::rin_config_default(), alloc);
         assert!(!rin.is_null());
         // SAFETY: 直前に `rin_new` が返した有効なハンドル。
         unsafe { crate::ffi::rin_free(rin) };

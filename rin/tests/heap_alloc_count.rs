@@ -10,15 +10,15 @@ use std::fmt::{self, Write};
 
 use rin::ffi::{
     RinAllocator, RinBinding, RinErrorKind, RinTag, rin_as_bool, rin_as_float, rin_as_int,
-    rin_as_text, rin_bind, rin_bool, rin_build, rin_call, rin_call_in, rin_car, rin_cdr, rin_cons,
-    rin_copy_f64s, rin_copy_i64s, rin_drop, rin_eval, rin_eval_with, rin_f64s, rin_field,
-    rin_float, rin_free, rin_freeze, rin_i64s, rin_int, rin_last_error, rin_len,
-    rin_limits_default, rin_load, rin_memory_config_default, rin_new_with_config, rin_nil,
-    rin_none, rin_some, rin_struct, rin_struct_set, rin_tag, rin_text, rin_tuple_get, rin_unwrap,
-    rin_variant, rin_variant_name,
+    rin_as_text, rin_bind, rin_bool, rin_build, rin_call, rin_call_in, rin_car, rin_cdr,
+    rin_config_default, rin_cons, rin_copy_f64s, rin_copy_i64s, rin_drop, rin_eval, rin_eval_with,
+    rin_f64s, rin_field, rin_float, rin_free, rin_freeze, rin_i64s, rin_int, rin_last_error,
+    rin_len, rin_load, rin_new, rin_nil, rin_none, rin_some, rin_struct, rin_struct_set, rin_tag,
+    rin_text, rin_tuple_get, rin_unwrap, rin_variant, rin_variant_name,
 };
 use rin::{
-    Allocator, ArenaAllocator, Builder, ErrorKind, Limits, MemoryConfig, RegionConfig, ValueTag,
+    Allocator, ArenaAllocator, Builder, Config, ErrorKind, Limits, MemoryConfig, RegionConfig,
+    ValueTag,
 };
 
 struct CountingAllocator;
@@ -156,7 +156,7 @@ fn zero_heap_full_rust_lifecycle_and_error_paths() {
 
     forbid_heap(|| {
         let mut arena = ArenaAllocator::new(&mut backing);
-        let mut builder = Builder::new(Limits::default(), &mut arena);
+        let mut builder = Builder::new(Config::default(), &mut arena);
 
         builder
             .load_module_ref(
@@ -178,7 +178,7 @@ fn zero_heap_full_rust_lifecycle_and_error_paths() {
             )
             .unwrap();
         builder
-            .eval_ref("(defschema Meta (struct Meta (tag text) (count i64)))")
+            .eval_ref("(import cards) (defschema Meta (struct Meta (tag text) (count i64)))")
             .unwrap();
 
         let s = builder.val_text("fireball").unwrap();
@@ -334,16 +334,19 @@ fn zero_heap_full_rust_lifecycle_and_error_paths() {
         // 資源上限エラー（TooDeep / TooManySteps / TooMuchMemory）もゼロヒープでバックトレース付き返却
         {
             let mut arena2 = ArenaAllocator::new(&mut backing);
-            let mut b = Builder::with_memory_config(
-                Limits {
-                    steps: 500,
-                    depth: 12,
-                    memory_bytes: 256 * 1024,
-                },
-                MemoryConfig {
-                    perm: RegionConfig::new(2048, 16 * 1024),
-                    obj: RegionConfig::new(2048, 16 * 1024),
-                    work: RegionConfig::new(2048, 16 * 1024),
+            let mut b = Builder::new(
+                Config {
+                    limits: Limits {
+                        steps: 500,
+                        depth: 12,
+                        memory_bytes: 256 * 1024,
+                    },
+                    memory: MemoryConfig {
+                        perm: RegionConfig::new(2048, 16 * 1024),
+                        obj: RegionConfig::new(2048, 16 * 1024),
+                        work: RegionConfig::new(2048, 16 * 1024),
+                    },
+                    ..Config::default()
                 },
                 &mut arena2,
             );
@@ -374,16 +377,19 @@ fn zero_heap_full_rust_lifecycle_and_error_paths() {
         }
         {
             let mut arena3 = ArenaAllocator::new(&mut backing);
-            let mut b = Builder::with_memory_config(
-                Limits {
-                    steps: 100_000,
-                    depth: 200,
-                    memory_bytes: 24 * 1024,
-                },
-                MemoryConfig {
-                    perm: RegionConfig::new(2048, 8 * 1024),
-                    obj: RegionConfig::new(2048, 8 * 1024),
-                    work: RegionConfig::new(2048, 8 * 1024),
+            let mut b = Builder::new(
+                Config {
+                    limits: Limits {
+                        steps: 100_000,
+                        depth: 200,
+                        memory_bytes: 24 * 1024,
+                    },
+                    memory: MemoryConfig {
+                        perm: RegionConfig::new(2048, 8 * 1024),
+                        obj: RegionConfig::new(2048, 8 * 1024),
+                        work: RegionConfig::new(2048, 8 * 1024),
+                    },
+                    ..Config::default()
                 },
                 &mut arena3,
             );
@@ -437,7 +443,7 @@ fn zero_heap_full_c_ffi_lifecycle() {
             alloc: Some(c_alloc),
             dealloc: None,
         };
-        let m = rin_new_with_config(rin_limits_default(), rin_memory_config_default(), alloc);
+        let m = rin_new(rin_config_default(), alloc);
         assert!(!m.is_null());
 
         unsafe {
@@ -447,6 +453,7 @@ fn zero_heap_full_c_ffi_lifecycle() {
                 c"(defn f ((x i64)) -> i64 (+ x 1)) (defn boom () -> i64 (/ 1 0))".as_ptr(),
             );
             assert!(lr.ok);
+            assert!(rin_build(m, c"(import mod_a)".as_ptr()).ok);
 
             let v_int = rin_int(m, 41);
             let v_flt = rin_float(m, 1.5);
@@ -556,7 +563,7 @@ fn val_list_does_not_leak_objects() {
     let mut backing = vec![0u8; 64 * 1024];
     forbid_heap(|| {
         let mut arena = ArenaAllocator::new(&mut backing);
-        let mut builder = Builder::new(Limits::default(), &mut arena);
+        let mut builder = Builder::new(Config::default(), &mut arena);
 
         // スカラ列
         let a = builder.val_int(1);
@@ -583,15 +590,18 @@ fn val_list_does_not_leak_objects() {
         drop(builder);
         let mut small_buf = [0u8; 32 * 1024];
         let mut small_arena = ArenaAllocator::new(&mut small_buf);
-        let mut small = Builder::with_memory_config(
-            Limits {
-                memory_bytes: 10 * 1024,
-                ..Limits::default()
-            },
-            MemoryConfig {
-                perm: RegionConfig::new(512, 1024),
-                obj: RegionConfig::new(512, 1024),
-                work: RegionConfig::new(512, 1024),
+        let mut small = Builder::new(
+            Config {
+                limits: Limits {
+                    memory_bytes: 10 * 1024,
+                    ..Limits::default()
+                },
+                memory: MemoryConfig {
+                    perm: RegionConfig::new(512, 1024),
+                    obj: RegionConfig::new(512, 1024),
+                    work: RegionConfig::new(512, 1024),
+                },
+                ..Config::default()
             },
             &mut small_arena,
         );
@@ -633,7 +643,7 @@ fn arena_usage_plateaus_across_thousands_of_evaluations() {
         used_cell: &used_cell,
     };
 
-    let mut builder = Builder::new(Limits::default(), &mut arena);
+    let mut builder = Builder::new(Config::default(), &mut arena);
     builder
         .eval_ref(
             r#"
@@ -711,4 +721,27 @@ fn arena_usage_plateaus_across_thousands_of_evaluations() {
         used_cell.get()
     );
     drop(machine);
+}
+
+#[test]
+fn parse_imports_iter_is_zero_heap_even_on_long_underscore_float() {
+    let long_valid = format!("(import 1_0.{}5)", "0".repeat(256));
+    let long_overflow = format!("(import 1_0.{}5e400)", "0".repeat(256));
+    let long_after_alias = format!("(import a as 1_0.{}5)", "0".repeat(256));
+
+    forbid_heap(|| {
+        for src in [
+            "(import a) (import b as c) (import d (x y))",
+            "(import 1a)",
+            "(import -.5)",
+            "(import a as b.5)",
+            long_valid.as_str(),
+            long_overflow.as_str(),
+            long_after_alias.as_str(),
+        ] {
+            for item in rin::parse_imports_iter(src) {
+                let _ = item;
+            }
+        }
+    });
 }

@@ -236,6 +236,13 @@ impl<'a> Cst<'a> {
         {
             return false;
         }
+        if matches!(previous, TokenKind::Colon)
+            && next.attached
+            && a.range.start >= 2
+            && matches!(&self.tokens[a.range.start - 2].0.kind, TokenKind::Ident(s) if s == "import")
+        {
+            return false;
+        }
         if matches!(next.kind, TokenKind::LParen | TokenKind::LBracket) {
             if matches!(
                 b.kind,

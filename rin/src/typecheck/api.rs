@@ -182,6 +182,7 @@ pub(crate) fn write_perm_type(env: &TypeEnv, id: TypeId, f: &mut impl fmt::Write
             write_perm_type(env, ret, f)?;
             f.write_str(")")
         }
+        PermTypeNode::Builtin(b) => write!(f, "<builtin {}>", b.name()),
         PermTypeNode::Schema(sid) => {
             let def = env.get_schema(sid);
             if let Some(m) = def.module {

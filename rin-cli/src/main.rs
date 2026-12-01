@@ -2,6 +2,10 @@ mod arguments;
 mod format;
 mod help;
 mod json;
+mod modules;
+mod repl;
+mod replay;
+mod run;
 
 use arguments::{Action, Command, Format};
 use json::{Json, array, object, optional, string};
@@ -20,8 +24,11 @@ fn main() -> ExitCode {
             println!(
                 "{}",
                 match command {
+                    Some(Command::Run) => help::RUN_USAGE,
+                    Some(Command::Repl) => help::REPL_USAGE,
                     Some(Command::Test) => help::TEST_USAGE,
                     Some(Command::Fmt) => help::FMT_USAGE,
+                    Some(Command::Replay) => help::REPLAY_USAGE,
                     None => help::USAGE,
                 }
             );
@@ -31,6 +38,9 @@ fn main() -> ExitCode {
             println!("rin {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        Ok(Action::Run(options)) => return run::execute(&options),
+        Ok(Action::Repl(options)) => return repl::execute(&options),
+        Ok(Action::Replay(options)) => return replay::execute(&options),
         Ok(Action::Execute(options)) => options,
         Ok(Action::Format(options)) => {
             return match format::run(&options) {
@@ -52,6 +62,7 @@ fn main() -> ExitCode {
         &options.module_paths,
         options.filter.as_deref(),
         options.limits,
+        options.permissions,
         options.format,
     ) {
         Ok(true) => ExitCode::SUCCESS,
@@ -136,6 +147,7 @@ fn execute(
     module_paths: &[PathBuf],
     filter: Option<&str>,
     limits: Limits,
+    permissions: rin::Permissions,
     format: Format,
 ) -> Result<bool, String> {
     let mut test_files = BTreeSet::new();
@@ -146,25 +158,41 @@ fn execute(
         .iter()
         .map(|p| Ok((p.display().to_string(), read(p)?)))
         .collect::<Result<_, String>>()?;
-    let mut module_files = BTreeSet::new();
-    for path in module_paths {
-        if !path.is_dir() {
+    let mut module_entries: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen_files = BTreeSet::new();
+    for root in module_paths {
+        if !root.is_dir() {
             return Err(format!(
                 "{}: --module-path requires a directory",
-                path.display()
+                root.display()
             ));
         }
-        discover(path, Discovery::Modules, true, &mut module_files)?;
+        let canon_root = fs::canonicalize(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let mut found = BTreeSet::new();
+        discover(root, Discovery::Modules, true, &mut found)?;
+        for file in found {
+            if !seen_files.insert(file.clone()) {
+                continue;
+            }
+            let rel = file
+                .strip_prefix(&canon_root)
+                .map_err(|_| format!("{}: invalid module path", file.display()))?;
+            let rel_no_ext = rel.with_extension("");
+            let mut parts = Vec::new();
+            for comp in rel_no_ext.components() {
+                let s = comp
+                    .as_os_str()
+                    .to_str()
+                    .ok_or_else(|| format!("{}: invalid module name", file.display()))?;
+                parts.push(s);
+            }
+            let name = parts.join("/");
+            module_entries.push((name, file));
+        }
     }
-    let modules: Vec<_> = module_files
+    let modules: Vec<_> = module_entries
         .iter()
-        .map(|p| {
-            let name = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .ok_or_else(|| format!("{}: invalid module name", p.display()))?;
-            Ok((name.to_string(), read(p)?))
-        })
+        .map(|(name, p)| Ok((name.clone(), read(p)?)))
         .collect::<Result<_, String>>()?;
     let source_refs: Vec<_> = sources
         .iter()
@@ -174,7 +202,17 @@ fn execute(
         .iter()
         .map(|(n, s)| (n.as_str(), s.as_str()))
         .collect();
-    let report = rin::test::run_filtered(&source_refs, &module_refs, limits, filter);
+    let report = rin::test::run_with_options(
+        &source_refs,
+        &module_refs,
+        &rin::test::TestOptions {
+            limits,
+            filter,
+            permissions,
+            stdin: "",
+            args: &[],
+        },
+    );
     let resolve = |name: Option<&str>, source: &str| -> Option<&str> {
         let entries = if name.is_some() {
             &module_refs
@@ -194,23 +232,47 @@ fn execute(
             for test in &report.tests {
                 println!("{} {} ({})", status(test.status), test.name, test.source);
                 for failure in &test.failures {
-                    let message = if failure.equality {
-                        "check_eq failed"
-                    } else {
-                        "check failed"
-                    };
-                    let diagnostic = Error::runtime("test.check", failure.at, message);
+                    let diagnostic = failure.to_error();
                     println!(
                         "{}",
-                        diagnostic.render(resolve(None, &test.source).unwrap_or(""))
+                        diagnostic.render_with(|name| resolve(name, &test.source))
                     );
+                    let actual_suffix = if failure.actual_truncated {
+                        " (truncated)"
+                    } else {
+                        ""
+                    };
+                    let expected_suffix = if failure.expected_truncated {
+                        " (truncated)"
+                    } else {
+                        ""
+                    };
                     println!(
-                        "  actual:   {}\n  expected: {}",
-                        failure.actual, failure.expected
+                        "  actual:   {}{}\n  expected: {}{}",
+                        failure.actual, actual_suffix, failure.expected, expected_suffix
+                    );
+                }
+                if test.omitted_failures > 0 {
+                    println!(
+                        "  ... and {} more failure(s) omitted",
+                        test.omitted_failures
                     );
                 }
                 if let Some(error) = &test.error {
                     println!("{}", error.render_with(|name| resolve(name, &test.source)));
+                }
+                if test.status != TestStatus::Passed
+                    && (!test.output.is_empty() || test.output_truncated)
+                {
+                    let suffix = if test.output_truncated {
+                        " (truncated)"
+                    } else {
+                        ""
+                    };
+                    println!("  output{suffix}:");
+                    for line in test.output.split('\n') {
+                        println!("    {line}");
+                    }
                 }
             }
             for error in &report.errors {
@@ -254,6 +316,19 @@ fn status(status: TestStatus) -> &'static str {
     }
 }
 
+fn backtrace_json(frames: &[rin::StackFrame]) -> Json {
+    array(frames.iter().map(|frame| {
+        object([
+            ("module", optional(frame.module.as_deref())),
+            ("name", optional(frame.name.as_deref())),
+            ("caller_module", optional(frame.caller_module.as_deref())),
+            ("line", Json::Number(frame.at.line)),
+            ("column", Json::Number(frame.at.col)),
+            ("display", string(frame)),
+        ])
+    }))
+}
+
 fn error_json(error: &Error) -> Json {
     object([
         ("kind", string(format!("{:?}", error.kind))),
@@ -263,19 +338,7 @@ fn error_json(error: &Error) -> Json {
         ("column", Json::Number(error.at.col)),
         ("module", optional(error.module())),
         ("display", string(error)),
-        (
-            "backtrace",
-            array(error.backtrace().iter().map(|frame| {
-                object([
-                    ("module", optional(frame.module.as_deref())),
-                    ("name", optional(frame.name.as_deref())),
-                    ("caller_module", optional(frame.caller_module.as_deref())),
-                    ("line", Json::Number(frame.at.line)),
-                    ("column", Json::Number(frame.at.col)),
-                    ("display", string(frame)),
-                ])
-            })),
-        ),
+        ("backtrace", backtrace_json(error.backtrace())),
     ])
 }
 
@@ -295,17 +358,21 @@ fn report_json(report: &TestReport) -> Json {
                         "failures",
                         array(test.failures.iter().map(|f| {
                             object([
+                                ("assertion", string(f.assertion.as_str())),
                                 ("line", Json::Number(f.at.line)),
                                 ("column", Json::Number(f.at.col)),
-                                (
-                                    "check",
-                                    string(if f.equality { "check_eq" } else { "check" }),
-                                ),
+                                ("module", optional(f.module.as_deref())),
+                                ("backtrace", backtrace_json(&f.backtrace)),
                                 ("actual", string(&f.actual)),
                                 ("expected", string(&f.expected)),
+                                ("actual_truncated", Json::Bool(f.actual_truncated)),
+                                ("expected_truncated", Json::Bool(f.expected_truncated)),
                             ])
                         })),
                     ),
+                    ("omitted_failures", Json::Number(test.omitted_failures)),
+                    ("output", string(&test.output)),
+                    ("output_truncated", Json::Bool(test.output_truncated)),
                     (
                         "error",
                         test.error.as_ref().map(error_json).unwrap_or(Json::Null),

@@ -4,35 +4,176 @@ use std::fmt::Write;
 
 use super::*;
 use crate::mem::RawVec;
+use crate::pool::Pool;
 
 impl Runner<'_, '_> {
-    pub(super) fn exec_check(&mut self, equality: bool, span: Span) -> Result<(), ErrRecorded> {
-        let expected = if equality {
-            self.stack.pop().unwrap()
-        } else {
-            RVal::Bool(true)
-        };
-        let actual = self.stack.pop().unwrap();
-        let result = if equality {
-            self.eq_cmp(true, &[actual, expected], span)
-        } else {
-            Ok(RVal::Bool(matches!(actual, RVal::Bool(true))))
-        };
-        #[cfg(feature = "std-value")]
-        if matches!(result, Ok(RVal::Bool(false))) {
-            self.check_failures.push(crate::test::CheckFailure {
-                at: span,
-                actual: self.pool.export(actual),
-                expected: self.pool.export(expected),
-                equality,
-            });
+    #[cold]
+    #[inline(never)]
+    pub(super) fn call_test_assert_from_stack(
+        &mut self,
+        b: BuiltinId,
+        arg_start: usize,
+        argc: usize,
+        span: Span,
+        current_frame: &RinFrame<'_>,
+        frames: &[FrameEntry<'_>],
+    ) -> Result<(), ErrRecorded> {
+        if !self.try_charge(1) {
+            self.release_stack_from(arg_start - 1);
+            return self.step_limit_result(span);
         }
-        self.pool.release_val(actual);
-        if equality {
-            self.pool.release_val(expected);
+        let res = match argc {
+            1 => {
+                let a = self.stack.as_slice()[arg_start];
+                self.stack.truncate(arg_start - 1);
+                let r = self.exec_test_assert(b, &[a], span, Some(current_frame), frames);
+                self.pool.release_val(a);
+                r
+            }
+            2 => {
+                let s = self.stack.as_slice();
+                let a = s[arg_start];
+                let c = s[arg_start + 1];
+                self.stack.truncate(arg_start - 1);
+                let r = self.exec_test_assert(b, &[a, c], span, Some(current_frame), frames);
+                self.pool.release_val(a);
+                self.pool.release_val(c);
+                r
+            }
+            _ => {
+                let mut tmp = RawVec::new();
+                for i in arg_start..arg_start + argc {
+                    if tmp
+                        .push_work(
+                            &mut self.pool.work,
+                            &mut self.pool.core,
+                            self.stack.get_copy(i),
+                        )
+                        .is_none()
+                    {
+                        self.release_stack_from(arg_start - 1);
+                        return Err(self.work_oom(span));
+                    }
+                }
+                self.stack.truncate(arg_start - 1);
+                let r = self.exec_test_assert(b, tmp.as_slice(), span, Some(current_frame), frames);
+                for &v in tmp.as_slice() {
+                    self.pool.release_val(v);
+                }
+                r
+            }
+        };
+        let val = res?;
+        self.stack_push(val, span)
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(in crate::eval) fn exec_test_assert_standalone(
+        &mut self,
+        b: BuiltinId,
+        args: &[RVal],
+        span: Span,
+    ) -> Result<RVal, ErrRecorded> {
+        self.exec_test_assert(b, args, span, None, &[])
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub(super) fn exec_test_assert(
+        &mut self,
+        b: BuiltinId,
+        args: &[RVal],
+        span: Span,
+        current_frame: Option<&RinFrame<'_>>,
+        frames: &[FrameEntry<'_>],
+    ) -> Result<RVal, ErrRecorded> {
+        match b {
+            BuiltinId::TestAssert => {
+                let [actual] = args else {
+                    return Err(self.err_runtime("test.assert", span, "'assert' takes 1 argument"));
+                };
+                let RVal::Bool(cond) = *actual else {
+                    let tname = actual.type_name(self.pool);
+                    return Err(self.err_runtime_fmt(
+                        "test.assert",
+                        span,
+                        format_args!("'assert' expects bool, got {tname}"),
+                    ));
+                };
+                #[cfg(feature = "std-value")]
+                if !cond {
+                    let is_full = self.test_failures.as_deref().is_some_and(|l| l.is_full());
+                    if is_full {
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.record_omitted();
+                        }
+                    } else if self.test_failures.is_some() {
+                        let (module, backtrace, omitted_frames) =
+                            self.capture_test_backtrace(current_frame, frames);
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.push(crate::test::CheckFailure {
+                                assertion: crate::test::AssertionKind::Assert,
+                                at: span,
+                                module,
+                                backtrace,
+                                omitted_frames,
+                                actual: "false".to_owned(),
+                                expected: "true".to_owned(),
+                                actual_truncated: false,
+                                expected_truncated: false,
+                            });
+                        }
+                    }
+                }
+                #[cfg(not(feature = "std-value"))]
+                let _ = (cond, current_frame, frames);
+                Ok(RVal::Void)
+            }
+            BuiltinId::TestAssertEq => {
+                let [actual, expected] = args else {
+                    return Err(self.err_runtime(
+                        "test.assert",
+                        span,
+                        "'assert_eq' takes 2 arguments",
+                    ));
+                };
+                let eq = self.eq_cmp(true, &[*actual, *expected], span)?;
+                #[cfg(feature = "std-value")]
+                if matches!(eq, RVal::Bool(false)) {
+                    let is_full = self.test_failures.as_deref().is_some_and(|l| l.is_full());
+                    if is_full {
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.record_omitted();
+                        }
+                    } else if self.test_failures.is_some() {
+                        let (actual_str, actual_truncated) =
+                            crate::test::format_rval_bounded(*actual, self.pool);
+                        let (expected_str, expected_truncated) =
+                            crate::test::format_rval_bounded(*expected, self.pool);
+                        let (module, backtrace, omitted_frames) =
+                            self.capture_test_backtrace(current_frame, frames);
+                        if let Some(log) = self.test_failures.as_deref_mut() {
+                            log.push(crate::test::CheckFailure {
+                                assertion: crate::test::AssertionKind::AssertEq,
+                                at: span,
+                                module,
+                                backtrace,
+                                omitted_frames,
+                                actual: actual_str,
+                                expected: expected_str,
+                                actual_truncated,
+                                expected_truncated,
+                            });
+                        }
+                    }
+                }
+                #[cfg(not(feature = "std-value"))]
+                let _ = (eq, current_frame, frames);
+                Ok(RVal::Void)
+            }
+            _ => unreachable!(),
         }
-        result?;
-        self.stack_push(RVal::Void, span)
     }
 
     pub(super) fn exec_format_template(
@@ -649,7 +790,12 @@ impl Runner<'_, '_> {
         self.stack_push(res?, span)
     }
 
-    pub(super) fn exec_import(&mut self, id: u32, span: Span) -> Result<(), ErrRecorded> {
+    pub(super) fn exec_import(
+        &mut self,
+        chunk: &Chunk,
+        idx: u32,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
         if self.frozen {
             return Err(self.err_runtime(
                 "env.frozen",
@@ -657,53 +803,102 @@ impl Runner<'_, '_> {
                 "'import' is not allowed in a frozen environment",
             ));
         }
-        let name = self.syms.name(id).unwrap_or("?");
-        let Some(mod_val) = self.modules.get_val(name) else {
+        let spec = chunk.import_specs.as_slice()[idx as usize];
+        let path = spec.path.as_str();
+        let Some(mod_val) = self.modules.get_val(path) else {
             let out = self
                 .pool
                 .core
                 .error
                 .begin_msg("expr.module", ErrorKind::Runtime, span);
-            let _ = write!(out, "unknown module '{name}'");
-            write_suggest(out, name, self.modules.loaded_names());
+            let _ = write!(out, "unknown module '{path}'");
+            write_suggest(out, path, self.modules.loaded_names());
             return Err(ErrRecorded);
         };
-        if id < crate::bytecode::STATIC_SYM_COUNT {
-            return Err(self.err_runtime_fmt(
-                "expr.module",
-                span,
-                format_args!("cannot import module '{name}': conflicts with builtin"),
-            ));
-        }
-        if let Some(mod_id) = self.active_module {
-            if let Some(existing) = self.modules.env(mod_id).get(id) {
-                if matches!((existing, mod_val), (RVal::Obj(a), RVal::Obj(b)) if a == b) {
-                    return self.stack_push(RVal::Void, span);
-                }
-                return Err(self.err_runtime_fmt(
-                    "expr.module",
-                    span,
-                    format_args!("cannot import module '{name}': '{name}' is already defined"),
-                ));
+
+        match spec.kind {
+            crate::bytecode::ImportOpKind::Alias(sym_id) => {
+                self.bind_import_slot(sym_id, mod_val, path, span)?;
             }
-            self.pool.retain_val(mod_val);
-            if let Err(e) = self
-                .modules
-                .set_env_slot(self.pool, mod_id, id, mod_val, span)
-            {
-                self.pool.release_val(mod_val);
+            crate::bytecode::ImportOpKind::Names(names) => {
+                let RVal::Obj(mod_oid) = mod_val else {
+                    unreachable!("module value must be Obj::Module");
+                };
+                for &(export_name, sym_id) in names.as_slice() {
+                    let found = {
+                        let Obj::Module { exports, .. } = self.pool.get(mod_oid) else {
+                            unreachable!("module value must be Obj::Module");
+                        };
+                        Pool::find_module_export(*exports, export_name.as_str())
+                    };
+                    if let Some(val) = found {
+                        self.bind_import_slot(sym_id, val, path, span)?;
+                    }
+                    // 型のみのエクスポート（defschema）は実行時値を持たないためスキップする。
+                }
+            }
+            crate::bytecode::ImportOpKind::Glob => {
+                let RVal::Obj(mod_oid) = mod_val else {
+                    unreachable!("module value must be Obj::Module");
+                };
+                let mark = self.pool.work.mark(&self.pool.core);
+                let mut pairs: RawVec<(crate::pool::ObjStr, RVal)> = RawVec::new();
+                let export_len = match self.pool.get(mod_oid) {
+                    Obj::Module { exports, .. } => exports.len(),
+                    _ => unreachable!("module value must be Obj::Module"),
+                };
+                for i in 0..export_len {
+                    let (ename, val) = match self.pool.get(mod_oid) {
+                        Obj::Module { exports, .. } => {
+                            let e = exports.as_slice()[i];
+                            (e.name, e.val)
+                        }
+                        _ => unreachable!(),
+                    };
+                    if pairs
+                        .push_work(&mut self.pool.work, &mut self.pool.core, (ename, val))
+                        .is_none()
+                    {
+                        self.pool.work.rewind(&mut self.pool.core, mark);
+                        return Err(self.work_oom(span));
+                    }
+                }
+                for &(ename, val) in pairs.as_slice() {
+                    let Some(sym_id) = self.syms.get(ename.as_str()) else {
+                        continue;
+                    };
+                    if let Err(e) = self.bind_import_slot(sym_id, val, path, span) {
+                        self.pool.work.rewind(&mut self.pool.core, mark);
+                        return Err(e);
+                    }
+                }
+                self.pool.work.rewind(&mut self.pool.core, mark);
+            }
+        }
+        self.stack_push(RVal::Void, span)
+    }
+
+    fn bind_import_slot(
+        &mut self,
+        id: u32,
+        val: RVal,
+        _path: &str,
+        span: Span,
+    ) -> Result<(), ErrRecorded> {
+        if let Some(mod_id) = self.active_module {
+            if self.modules.env(mod_id).get(id).is_some() {
+                // 型検査で同一対象の再取り込みのみ通過しているため無操作とする。
+                return Ok(());
+            }
+            self.pool.retain_val(val);
+            if let Err(e) = self.modules.set_env_slot(self.pool, mod_id, id, val, span) {
+                self.pool.release_val(val);
                 return Err(e);
             }
         } else {
-            if let Some(existing) = self.globals.get(id) {
-                if matches!((existing, mod_val), (RVal::Obj(a), RVal::Obj(b)) if a == b) {
-                    return self.stack_push(RVal::Void, span);
-                }
-                return Err(self.err_runtime_fmt(
-                    "expr.module",
-                    span,
-                    format_args!("cannot import module '{name}': '{name}' is already defined"),
-                ));
+            if self.globals.get(id).is_some() {
+                // 型検査で同一対象の再取り込みのみ通過しているため無操作とする。
+                return Ok(());
             }
             if self
                 .added_globals
@@ -712,14 +907,14 @@ impl Runner<'_, '_> {
             {
                 return Err(self.work_oom(span));
             }
-            self.pool.retain_val(mod_val);
-            if let Err(e) = self.globals.set(self.pool, id, mod_val, span) {
+            self.pool.retain_val(val);
+            if let Err(e) = self.globals.set(self.pool, id, val, span) {
                 self.added_globals.pop();
-                self.pool.release_val(mod_val);
+                self.pool.release_val(val);
                 return Err(e);
             }
         }
-        self.stack_push(RVal::Void, span)
+        Ok(())
     }
 
     pub(super) fn exec_export(

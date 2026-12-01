@@ -12,7 +12,7 @@ impl Parser<'_, '_, '_> {
             }
             let param = if self.peek().kind == WorkTokenKind::LParen {
                 self.advance()?;
-                let (name, _) = self.expect_ident("parameter name")?;
+                let (name, _) = self.expect_binding_ident("parameter name")?;
                 let (ty, ty_depth) = self.parse_type_expr(base_depth)?;
                 self.expect(WorkTokenKind::RParen, "')' after parameter type")?;
                 max_ty_depth = max_ty_depth.max(ty_depth);
@@ -22,7 +22,7 @@ impl Parser<'_, '_, '_> {
                     ty: Some(boxed),
                 }
             } else {
-                let (name, _) = self.expect_ident("parameter name")?;
+                let (name, _) = self.expect_binding_ident("parameter name")?;
                 Param { name, ty: None }
             };
             if params.push_work(self.work, self.core, param).is_none() {
@@ -54,7 +54,14 @@ impl Parser<'_, '_, '_> {
             WorkTokenKind::Str(s) => Ok(Pattern::Str(s)),
             WorkTokenKind::Char(c) => Ok(Pattern::Char(c)),
             WorkTokenKind::Quote => {
-                let (name, _) = self.expect_ident("identifier after ''' in pattern")?;
+                let (name, span) = self.expect_ident("identifier after ''' in pattern")?;
+                if crate::lexer::is_literal_word(name.as_str()) {
+                    return Err(self.parse_err(
+                        "src.syntax",
+                        span,
+                        "expected identifier after ''' in pattern",
+                    ));
+                }
                 Ok(Pattern::Ident(name))
             }
             WorkTokenKind::Ident(name) => match name.as_str() {
@@ -159,7 +166,10 @@ impl Parser<'_, '_, '_> {
                         binding,
                     })
                 }
-                _ => Ok(Pattern::Var(name)),
+                _ => {
+                    self.reject_keyword_binding(name, tok.span)?;
+                    Ok(Pattern::Var(name))
+                }
             },
             _ => Err(self.parse_err("pat.kinds", tok.span, "invalid match pattern")),
         }
@@ -167,7 +177,7 @@ impl Parser<'_, '_, '_> {
 
     fn parse_opt_binding(&mut self) -> Result<Option<RawStr>, ErrRecorded> {
         self.expect(WorkTokenKind::LParen, "'('")?;
-        let (name, _) = self.expect_ident("binding name or '_'")?;
+        let (name, _) = self.expect_binding_ident("binding name or '_'")?;
         self.expect(WorkTokenKind::RParen, "')'")?;
         Ok(if name.as_str() == "_" {
             None

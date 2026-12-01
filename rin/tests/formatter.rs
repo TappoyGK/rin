@@ -28,8 +28,12 @@ fn basic_whitespace_literals_comments_and_definitions() {
         "\"line1\\n  line2\"",
         "\"hello ${(+ 1  2)} world\"",
         "nan",
+        "-inf",
+        "-nan",
+        "0b1010_0101",
+        "0o7_55",
         "0xF_F",
-        "1_000e-2",
+        "1_000.0e-2",
     ] {
         assert_eq!(formatted(source), format!("{source}\n"));
     }
@@ -65,7 +69,8 @@ fn long_forms_wrap_and_keep_pairs_and_comments() {
         format!("[\"{long}\" \"{long}\"]"),
         format!("Foo {{ a: \"{long}\" b: \"{long}\" }}"),
         "(defn foo (x)\n;;hello\n(+ x 1);end\n)".into(),
-        "(deftest \"name\" ; comment\n(check true)\n(check_eq 1 1))".into(),
+        "(import rin:test)\n(deftest \"name\" ; comment\n(test.assert true)\n(test.assert_eq 1 1))"
+            .into(),
     ] {
         let out = formatted(&source);
         assert!(out.lines().all(|line| line.chars().count() <= 100), "{out}");
@@ -80,7 +85,7 @@ fn invalid_sources_are_rejected() {
         "\"unterminated",
         "(if true 1)",
         "(deftest 1)",
-        "(check true)",
+        "(deftest \"x\" (import a))",
     ] {
         assert!(format(source).is_err(), "{source}");
     }

@@ -447,6 +447,45 @@ fn compile_program_inner<'a, 'p>(
         return Err(pool.core.err_oom(Span::default()));
     }
     let initial_ptr = initial.map(NonNull::from);
+    let import_count = exprs
+        .iter()
+        .take_while(|e| matches!(e.kind, ExprKind::Import(_)))
+        .count();
+    let mut unit_shadowed_core = 0u64;
+    for e in exprs.iter().chain(body.iter()) {
+        match &e.kind {
+            ExprKind::Def(d) => {
+                if let Some(id) = crate::bytecode::static_sym_id(d.as_ref().name.as_str()) {
+                    unit_shadowed_core |= 1u64 << id;
+                }
+            }
+            ExprKind::Defn(d) => {
+                if let Some(id) = crate::bytecode::static_sym_id(d.as_ref().name.as_str()) {
+                    unit_shadowed_core |= 1u64 << id;
+                }
+            }
+            ExprKind::Import(imp) => {
+                let imp = imp.as_ref();
+                match imp.kind {
+                    crate::ast::ImportKind::Tail { alias }
+                    | crate::ast::ImportKind::Alias { alias, .. } => {
+                        if let Some(id) = crate::bytecode::static_sym_id(alias.as_str()) {
+                            unit_shadowed_core |= 1u64 << id;
+                        }
+                    }
+                    crate::ast::ImportKind::Names(names) if imp.path.as_str() != "rin:core" => {
+                        for item in names.as_slice() {
+                            if let Some(id) = crate::bytecode::static_sym_id(item.name.as_str()) {
+                                unit_shadowed_core |= 1u64 << id;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
     let mut compiler = Compiler {
         scopes,
         module,
@@ -457,6 +496,8 @@ fn compile_program_inner<'a, 'p>(
         frozen,
         name_table: None,
         initial: initial_ptr,
+        top_imports: &exprs[..import_count],
+        unit_shadowed_core,
     };
     if exprs.is_empty() && body.is_empty() {
         compiler.emit_raw(Op::Void, Span::default())?;
@@ -519,9 +560,83 @@ struct Compiler<'a, 'p> {
     frozen: bool,
     name_table: Option<NonNull<NameTable>>,
     initial: Option<NonNull<InitialBindingState<'a>>>,
+    top_imports: &'a [Expr],
+    unit_shadowed_core: u64,
 }
 
 impl<'a, 'p> Compiler<'a, 'p> {
+    fn has_lexical_binding(&self, name: &str) -> bool {
+        for scope in self.scopes.as_slice() {
+            if scope.find_local(name).is_some() {
+                return true;
+            }
+        }
+        if let Some(init_ptr) = self.initial {
+            // SAFETY: `initial` は `compile_program_inner` の間有効。
+            let state = unsafe { init_ptr.as_ref() };
+            if state.lazy_small {
+                for i in 0..state.names.len() {
+                    if state.names.get(i) == name {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    fn resolve_builtin_module_export(
+        &self,
+        alias: &str,
+        field: &str,
+    ) -> Option<crate::permissions::RinMathExport> {
+        let (target_path, export) =
+            if let Some(exp) = crate::permissions::lookup_rin_math_export(field) {
+                ("rin:math", exp)
+            } else if let Some(bid) = crate::permissions::lookup_rin_text_export(field) {
+                ("rin:text", crate::permissions::RinMathExport::Fn(bid))
+            } else if let Some(bid) = crate::permissions::lookup_rin_io_export(field) {
+                ("rin:io", crate::permissions::RinMathExport::Fn(bid))
+            } else if let Some(bid) = crate::permissions::lookup_rin_test_export(field) {
+                ("rin:test", crate::permissions::RinMathExport::Fn(bid))
+            } else {
+                let bid = crate::permissions::lookup_rin_core_export(field)?;
+                ("rin:core", crate::permissions::RinMathExport::Fn(bid))
+            };
+        if self.has_lexical_binding(alias) {
+            return None;
+        }
+        let mut matched = false;
+        for imp_expr in self.top_imports {
+            if let ExprKind::Import(imp) = imp_expr.kind {
+                let imp = imp.as_ref();
+                if imp.path.as_str() == target_path {
+                    match imp.kind {
+                        crate::ast::ImportKind::Tail { alias: a } if a.as_str() == alias => {
+                            matched = true;
+                            break;
+                        }
+                        crate::ast::ImportKind::Alias { alias: a, .. } if a.as_str() == alias => {
+                            matched = true;
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if !matched
+            && self.module.is_none()
+            && let Some(sym_id) = self.syms.get(alias)
+            && let Some(crate::pool::RVal::Obj(oid)) = self.globals.get(sym_id)
+            && let crate::pool::Obj::Module { name, .. } = self.pool.get(oid)
+            && name.as_str() == target_path
+        {
+            matched = true;
+        }
+        if matched { Some(export) } else { None }
+    }
+
     #[cold]
     fn fail_parse(&mut self, rule: &'static str, span: Span, msg: &str) -> Failed {
         self.pool.core.err_str(rule, ErrorKind::Parse, span, msg)

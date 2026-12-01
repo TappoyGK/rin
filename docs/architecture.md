@@ -6,11 +6,11 @@ Rin インタプリタ（`rin` クレート）の評価環境・コンパイラ�
 
 評価環境は、公開 API を `Builder` と `Machine` の 2 つの型に分け、どちらも同じ内部構造体 `EnvState` を包む構成にしている（型定義は `rin/src/eval/mod.rs`、メソッド実装は `rin/src/eval/machine.rs`）。
 
-- **`EnvState`**（内部状態）: `Pool`（3 領域メモリ管理・値プール・ゼロヒープ `ErrorStore`）、`SymTable`（シンボル番号表）、`TypeEnv`（`PermArena` 上の永続型環境・`defschema` 定義・`defn` シグネチャ）、`globals`（大域スロット `EnvSlots`）、`modules`（モジュール表 `ModuleTable`）、`last_result` のほか、`limits`・`math_fma` を保持する。
+- **`EnvState`**（内部状態）: `Pool`（3 領域メモリ管理・値プール・ゼロヒープ `ErrorStore`）、`SymTable`（シンボル番号表）、`TypeEnv`（`PermArena` 上の永続型環境・`defschema` 定義・`defn` シグネチャ）、`globals`（大域スロット `EnvSlots`）、`modules`（モジュール表 `ModuleTable`）、`last_result` のほか、`limits`・`permissions`・`math_fma` を保持する。
 - **静的型検査パイプライン（`rin/src/typecheck/`）**: 構文解析の直後・バイトコードコンパイルの前に双方向型検査器 `TypeChecker` を実行し、`defschema` 解決・`defn` 型注釈必須検証・`datum` 昇格・`match` 網羅性／到達不能性検査を `WorkArena` 上でゼロヒープに行う。型検査が成功した場合のみ `PermArena` の `TypeEnv` へ確定し、失敗時はスナップショット（`TypeEnvSnapshot`）で追加確保なしに巻き戻す。ホスト境界（`bind` / `eval_with` / `call` / `call_in`）では `typecheck/boundary.rs` が反復スタックで実行時型照合（`[type.boundary]`）を行う。
-- **`Builder`**（読み込み段階）: `Builder::new` / `Builder::with_memory_config` で生成し、`bind` / `bind_val`・`load_module` / `load_module_ref`・`eval` / `eval_ref` で大域環境とモジュールを構築する。`into_machine(self)`（または `std-value` 有効時の `freeze(self)`）で永続領域（`PermArena`）を凍結し、`EnvState` の所有権ごと `Machine` へ移行する。
-- **`Machine`**（実行段階・凍結）: `eval` / `eval_ref`・`eval_with` / `eval_with_vals`・`call` / `call_ref`・`call_in` / `call_in_ref`（および `val_*`・`set_math_fma`・`math_fma`・`live_bytes`）を提供する。大域環境とモジュールを変更する操作を持たないことを型で保証する。
-- **C FFI（`Rin`）**（`rin/src/ffi/mod.rs`）: `Rin` 本体・`ValueHandles` プール・インライン NUL 終端 `StoredError` をすべて `RinAllocator` 上に直接配置するゼロヒープ C ABI ラッパー。ポインタ型 `Rin*` を維持したまま `rin_freeze()` で不可逆に凍結する。`rin_new_with_config` で 3 領域のブロック設定（`RinMemoryConfig`）を指定できる。
+- **`Builder`**（読み込み段階）: `Builder::new(config, alloc)` で生成し、`bind` / `bind_val`・`load_module` / `load_module_ref`・`eval` / `eval_ref` で大域環境とモジュールを構築する。`into_machine(self)`（または `std-value` 有効時の `freeze(self)`）で永続領域（`PermArena`）を凍結し、`EnvState` の所有権ごと `Machine` へ移行する。
+- **`Machine`**（実行段階・凍結）: `eval` / `eval_ref`・`eval_with` / `eval_with_vals`・`call` / `call_ref`・`call_in` / `call_in_ref`（および `val_*`・`permissions`・`set_math_fma`・`math_fma`・`live_bytes`）を提供する。大域環境とモジュールを変更する操作を持たないことを型で保証する。
+- **C FFI（`Rin`）**（`rin/src/ffi/mod.rs`）: `Rin` 本体・`ValueHandles` プール・インライン NUL 終端 `StoredError` をすべて `RinAllocator` 上に直接配置するゼロヒープ C ABI ラッパー。ポインタ型 `Rin*` を維持したまま `rin_freeze()` で不可逆に凍結する。`rin_new(config, alloc)` で実行上限・3 領域のブロック設定・権限許可ビット集合（`RinConfig`）を一括指定できる。
 
 ## 1.5 3 領域メモリ管理（`rin/src/mem/`）
 
@@ -56,9 +56,8 @@ flowchart TD
 VM の `Op::GetGlobal(id)` は `Runner::lookup_global`（`rin/src/eval/runner.rs`）で次の順に名前を解決する（`eval_with` の初期束縛はコンパイル時に `Op::GetLocal` / `Op::GetCapture` へ解決済みのため、この経路には現れない）。
 
 1. **モジュール環境**: モジュール関数内（`active_module = Some(mod_id)`）なら、そのモジュールの環境 `modules.env(mod_id)`（`ModuleTable` 内）を参照する（ここでは未 `import` の他モジュールは参照しない：`[env.modules]`）。
-2. **大域環境**: `globals`（`EnvSlots`：組み込み・`pi`・読み込み段階で定義した変数と関数）を参照する。読み込み段階での組み込み名の上書きや同名再定義は禁止されている。
-3. **凍結後のモジュール名**: 上記で見つからず、かつ `frozen && active_module.is_none()` のときは読み込み済みモジュール表 `modules` を参照し、`import` なしで `mod_name.symbol` を引けるようにする。
-4. **未定義エラー**: どれにも無ければ `unknown_name`（`[expr.name]`）を返し、その時点で可視な名前だけを候補として提示する。
+2. **大域環境**: `globals`（`EnvSlots`：読み込み段階で定義した変数と関数・読み込み段階で大域に `import` したモジュール別名および非修飾取り込み名、および未隠蔽時の暗黙の `core` 組み込み）を参照する。読み込み段階での同名再定義は禁止されているが、暗黙の `core` 名は予約語 `and`・`or` を除き明示的な束縛で隠蔽でき、未隠蔽時にコンパイルされた既存クロージャは `Op::Builtin` として元の組み込み参照を維持する。なお、読み込んだだけで大域に `import` していないモジュールは凍結後も自動公開しない（`[env.modules]`）。
+3. **未定義エラー**: どれにも無ければ `unknown_name`（`[expr.name]`）を返し、その時点で可視な名前だけを候補として提示する。
 
 ```mermaid
 flowchart TD
@@ -66,10 +65,7 @@ flowchart TD
     B -->|"Yes"| C["1. modules.env(mod_id)"]
     B -->|"No"| E["2. globals"]
     C --> E
-    E -->|"未定義"| F{"凍結・外?"}
-    F -->|"Yes"| G["3. modules"]
-    F -->|"No"| H["4. unknown_name"]
-    G -->|"未定義"| H
+    E -->|"未定義"| H["3. unknown_name"]
 ```
 
 ### 補足: `lookup_global` のインライン展開について

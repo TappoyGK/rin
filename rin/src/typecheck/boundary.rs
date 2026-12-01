@@ -31,7 +31,7 @@ pub(crate) fn reject_fn_in_perm_type(
     }
     while let Some(tid) = stack.pop() {
         match env.get_type(tid) {
-            PermTypeNode::Fn { .. } => {
+            PermTypeNode::Fn { .. } | PermTypeNode::Builtin(_) => {
                 return Err(core.err_str(
                     "type.boundary",
                     ErrorKind::Runtime,
@@ -337,7 +337,7 @@ fn check_rval_target<'a>(
                             }
                         }
                     }
-                    PermTypeNode::Fn { .. } => {
+                    PermTypeNode::Fn { .. } | PermTypeNode::Builtin(_) => {
                         return Err(boundary_err(
                             &mut pool.core,
                             span,

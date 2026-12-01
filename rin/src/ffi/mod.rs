@@ -9,11 +9,17 @@ use crate::error::{Limits, Span};
 use crate::eval::Builder;
 use crate::math::MathFma;
 use crate::mem::{MemoryConfig, RegionConfig};
+use crate::permissions::{Config, Permissions};
 use crate::value_ref::Val;
+
+pub use crate::permissions::RIN_PERM_IO;
 
 mod error;
 mod eval;
 mod handles;
+mod io;
+mod modules;
+mod record;
 #[cfg(feature = "std-value")]
 mod schema;
 mod value;
@@ -24,6 +30,9 @@ pub use error::{RinError, RinErrorKind};
 pub use eval::*;
 pub use handles::RinValue;
 use handles::{CAllocator, HandleSlot, RinState, ValueHandles};
+pub use io::*;
+pub use modules::*;
+pub use record::*;
 #[cfg(feature = "std-value")]
 pub use schema::*;
 pub use value::*;
@@ -108,6 +117,14 @@ impl From<RinMemoryConfig> for MemoryConfig {
             work: c.work.into(),
         }
     }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct RinConfig {
+    pub limits: RinLimits,
+    pub memory: RinMemoryConfig,
+    pub permissions: u32,
 }
 
 #[repr(C)]
@@ -280,21 +297,22 @@ pub extern "C" fn rin_memory_config_default() -> RinMemoryConfig {
     }
 }
 
-/// 指定した `RinAllocator` 上に `Rin` 本体を直接確保して返す（システムヒープ不使用）。
-/// 確保に失敗した場合は `NULL` を返す。
 #[unsafe(no_mangle)]
-pub extern "C" fn rin_new(limits: RinLimits, alloc: RinAllocator) -> *mut Rin {
-    rin_new_with_config(limits, rin_memory_config_default(), alloc)
+pub extern "C" fn rin_config_default() -> RinConfig {
+    RinConfig {
+        limits: rin_limits_default(),
+        memory: rin_memory_config_default(),
+        permissions: 0,
+    }
 }
 
-/// 3 領域のブロック設定 (`RinMemoryConfig`) を指定して `Rin` 本体を確保する（システムヒープ不使用）。
-/// 確保に失敗した場合は `NULL` を返す。
+/// 統合設定 (`RinConfig`) を指定して `RinAllocator` 上に `Rin` 本体を直接確保する（システムヒープ不使用）。
+/// 確保に失敗した場合、または `config.permissions` に未知の許可ビットが含まれる場合は `NULL` を返す。
 #[unsafe(no_mangle)]
-pub extern "C" fn rin_new_with_config(
-    limits: RinLimits,
-    memory: RinMemoryConfig,
-    alloc: RinAllocator,
-) -> *mut Rin {
+pub extern "C" fn rin_new(config: RinConfig, alloc: RinAllocator) -> *mut Rin {
+    let Some(permissions) = Permissions::from_bits(config.permissions) else {
+        return std::ptr::null_mut();
+    };
     let mut calloc = CAllocator { raw: alloc };
     let layout = Layout::new::<Rin>();
     let Some(raw) = calloc.alloc(layout) else {
@@ -307,7 +325,14 @@ pub extern "C" fn rin_new_with_config(
         addr_of_mut!((*ptr).alloc).write(calloc);
         let alloc_ref: &'static mut dyn Allocator =
             &mut *(addr_of_mut!((*ptr).alloc) as *mut dyn Allocator);
-        let builder = Builder::with_memory_config(limits.into(), memory.into(), alloc_ref);
+        let builder = Builder::new(
+            Config {
+                limits: config.limits.into(),
+                memory: config.memory.into(),
+                permissions,
+            },
+            alloc_ref,
+        );
         addr_of_mut!((*ptr).state).write(Some(RinState::Building(builder)));
         addr_of_mut!((*ptr).handles).write(ValueHandles::new());
         addr_of_mut!((*ptr).last_result).write(HandleSlot::empty());
@@ -315,6 +340,24 @@ pub extern "C" fn rin_new_with_config(
         addr_of_mut!((*ptr).has_error).write(false);
     }
     ptr
+}
+
+/// この環境で許可されている権限付き組み込みモジュールのビット集合を返す。
+/// `machine` が `NULL` の場合は `0` を返す。
+///
+/// # Safety
+/// `machine` は `NULL` または有効な `Rin` へのポインタでなければならない。
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rin_permissions(machine: *const Rin) -> u32 {
+    if machine.is_null() {
+        return 0;
+    }
+    // SAFETY: 呼び出し側が machine の有効性を保証する。
+    let m = unsafe { &*machine };
+    match m.state_ref() {
+        RinState::Building(b) => b.permissions().bits(),
+        RinState::Frozen(f) => f.permissions().bits(),
+    }
 }
 
 /// # Safety

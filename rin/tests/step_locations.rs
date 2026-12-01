@@ -1,13 +1,16 @@
 //! ステップ上限を各実行位置で超えさせ、コンパイル後も正確な位置が残ることを確認する。
-use rin::{Builder, ErrorKind, HeapAllocator, Limits, Value};
+use rin::{Builder, Config, ErrorKind, HeapAllocator, Limits, Value};
 
 fn check_every_limit(source: &str, positions: &[(usize, usize)], expected: Value) {
     for limit in 0..=positions.len() {
         let mut alloc = HeapAllocator;
         let mut machine = Builder::new(
-            Limits {
-                steps: limit,
-                ..Limits::default()
+            Config {
+                limits: Limits {
+                    steps: limit,
+                    ..Limits::default()
+                },
+                ..Config::default()
             },
             &mut alloc,
         );

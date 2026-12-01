@@ -427,7 +427,30 @@ pub(super) fn equivalent(a: &[Expr], b: &[Expr]) -> bool {
             (ExprKind::DefSchema(a), ExprKind::DefSchema(b)) => {
                 a.name == b.name && schema_body_equivalent(&a.body, &b.body)
             }
-            (ExprKind::Import { name: a }, ExprKind::Import { name: b }) => a == b,
+            (ExprKind::Import(a), ExprKind::Import(b)) => {
+                let (a, b) = (a.as_ref(), b.as_ref());
+                a.path == b.path
+                    && match (a.kind, b.kind) {
+                        (
+                            crate::ast::ImportKind::Tail { alias: x },
+                            crate::ast::ImportKind::Tail { alias: y },
+                        ) => x == y,
+                        (
+                            crate::ast::ImportKind::Alias { alias: x, .. },
+                            crate::ast::ImportKind::Alias { alias: y, .. },
+                        ) => x == y,
+                        (crate::ast::ImportKind::Names(xs), crate::ast::ImportKind::Names(ys)) => {
+                            xs.len() == ys.len()
+                                && xs
+                                    .as_slice()
+                                    .iter()
+                                    .zip(ys.as_slice().iter())
+                                    .all(|(x, y)| x.name == y.name)
+                        }
+                        (crate::ast::ImportKind::Glob, crate::ast::ImportKind::Glob) => true,
+                        _ => false,
+                    }
+            }
             (ExprKind::Export { names: a }, ExprKind::Export { names: b }) => {
                 a.as_slice() == b.as_slice()
             }
