@@ -136,11 +136,30 @@ jobs:
           cargo test --workspace --locked --release
           cargo test -p rin --no-default-features --locked --all-targets
 
-      - name: Verify release library artifact
+      - name: Build and verify release artifacts
         run: |
           cargo build --release --workspace --locked
           test -f target/release/librin.a
           test -f rin/include/rin.h
+          python3 scripts/test-distribution.py target/release/rin
+
+      - name: Package verified main binary
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          mkdir -p dist
+          cp target/release/rin dist/rin
+          (cd dist && shasum -a 256 rin > SHA256SUMS)
+          printf '%s\n' "$GITHUB_SHA" > dist/COMMIT
+          tar -C dist -czf rin-macos-arm64.tar.gz rin SHA256SUMS COMMIT
+
+      - name: Save verified main binary
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rin-macos-arm64-${{ github.sha }}
+          path: rin-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 30
 
   determinism-linux:
     name: determinism (Linux)
