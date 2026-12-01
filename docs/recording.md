@@ -175,7 +175,7 @@
 ```lisp
 (rin-recording
   (format-version 1)
-  (rin-version "0.2.0")
+  (rin-version "0.3.0")
   (env
     (config
       (limits (steps 100000) (depth 200) (memory-bytes 16777216))
