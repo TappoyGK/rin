@@ -725,7 +725,7 @@ fn replay_cli_matched_mismatched_unreplayable_and_options() {
     assert_eq!(out_hash_ok.status.code(), Some(0), "{out_hash_ok:?}");
     assert!(String::from_utf8_lossy(&out_hash_ok.stdout).contains("allow-hash-mismatch"));
 
-    // 6. 埋め込みなしモジュール + --module-path DIR -> exit 0
+    // 6. 埋め込みなしモジュール + --module-path DIR -> exit 0、未発見は UNREPLAYABLE (exit 1)
     let mut rec_ext = rin::record::RingRecorder::new(rin::record::RecordLimits {
         embed_module_sources: false,
         ..rin::record::RecordLimits::default()
@@ -743,8 +743,22 @@ fn replay_cli_matched_mismatched_unreplayable_and_options() {
     f.write("ext.rinrec", &rec_ext.to_source());
     let out_ext = f.run(&["replay", "--module-path", "mods", "ext.rinrec"]);
     assert_eq!(out_ext.status.code(), Some(0), "{out_ext:?}");
+    let out_ext_missing = f.run(&["replay", "ext.rinrec"]);
+    assert_eq!(
+        out_ext_missing.status.code(),
+        Some(1),
+        "{out_ext_missing:?}"
+    );
+    assert!(String::from_utf8_lossy(&out_ext_missing.stdout).contains("UNREPLAYABLE"));
 
-    // 7. 存在しない --only 番号・不正ダンプ -> exit 2
+    // 7. 未知 format-version -> UNREPLAYABLE (exit 1)
+    let v2_src = dump_src.replacen("(format-version 1)", "(format-version 2)", 1);
+    f.write("v2.rinrec", &v2_src);
+    let out_v2 = f.run(&["replay", "v2.rinrec"]);
+    assert_eq!(out_v2.status.code(), Some(1), "{out_v2:?}");
+    assert!(String::from_utf8_lossy(&out_v2.stdout).contains("UNREPLAYABLE"));
+
+    // 8. 存在しない --only 番号・不正ダンプ -> exit 2
     let out_missing = f.run(&["replay", "--only", "99", "ok.rinrec"]);
     assert_eq!(out_missing.status.code(), Some(2));
     f.write("broken.rinrec", "(not-a-recording)");

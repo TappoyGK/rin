@@ -63,7 +63,7 @@ impl<'a> Builder<'a> {
 
     /// 大域環境と読み込み済みモジュールを凍結し、実行段階の [`Machine`] へ移行する（失敗しない・システムヒープ不使用）。
     pub fn into_machine(mut self) -> Machine<'a> {
-        let (start_live_bytes, replay) = self.inner.begin_setup_op(false);
+        let (start_live_bytes, replay) = self.inner.begin_setup_op(true);
         self.inner.pool.freeze_perm();
         if let Some(mut rec) = self.inner.recorder.take() {
             let rec_res = Ok(crate::record::RecordValueRef::Pool(ValueRef::new(

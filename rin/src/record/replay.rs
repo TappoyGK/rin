@@ -80,10 +80,6 @@ impl ReplayReport {
 /// 実行前検証で中断する致命的エラー（CLI 終了コード 2）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReplayFatalError {
-    UnsupportedFormatVersion(u32),
-    ModuleNotFound {
-        name: String,
-    },
     ModuleReadError {
         name: String,
         message: String,
@@ -99,18 +95,6 @@ pub enum ReplayFatalError {
 impl fmt::Display for ReplayFatalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnsupportedFormatVersion(v) => {
-                write!(
-                    f,
-                    "unsupported recording format version {v} (supported: {FORMAT_VERSION})"
-                )
-            }
-            Self::ModuleNotFound { name } => {
-                write!(
-                    f,
-                    "module '{name}' not found (no embedded source and not found in --module-path)"
-                )
-            }
             Self::ModuleReadError { name, message } => {
                 write!(f, "failed to read module '{name}': {message}")
             }
@@ -148,12 +132,6 @@ pub fn replay(
     recording: &Recording,
     options: &ReplayOptions,
 ) -> Result<ReplayReport, ReplayFatalError> {
-    if recording.header.format_version != FORMAT_VERSION {
-        return Err(ReplayFatalError::UnsupportedFormatVersion(
-            recording.header.format_version,
-        ));
-    }
-
     let targets: Vec<&EvalRecord> = match options.only {
         Some(n) => {
             let found = recording
@@ -169,37 +147,26 @@ pub fn replay(
     let current_rin_version = env!("CARGO_PKG_VERSION").to_owned();
     let version_mismatch = recording.header.rin_version != current_rin_version;
 
-    // 1. 実行前に全モジュールのソースを解決し、UTF-8 厳密バイト列で SHA-256 を検証する。
-    let mut resolved_modules: HashMap<(usize, usize), String> = HashMap::new();
-    let mut hash_mismatches: Vec<String> = Vec::new();
-    for (setup_idx, entry) in recording.header.setup.iter().enumerate() {
-        match &entry.op {
-            SetupOp::LoadModule(m) => {
-                let src = resolve_and_verify_module(m, options, &mut hash_mismatches)?;
-                resolved_modules.insert((setup_idx, 0), src);
-            }
-            SetupOp::LoadModules(ms) => {
-                for (mod_idx, m) in ms.iter().enumerate() {
-                    let src = resolve_and_verify_module(m, options, &mut hash_mismatches)?;
-                    resolved_modules.insert((setup_idx, mod_idx), src);
-                }
-            }
-            _ => {}
-        }
-    }
-
     let make_all_unreplayable =
         |reason: String, hash_mismatches: Vec<String>| -> Result<ReplayReport, ReplayFatalError> {
-            let entries = targets
-                .iter()
-                .map(|r| ReplayEntry {
-                    index: r.index,
-                    op_label: eval_op_label(&r.op),
-                    status: ReplayStatus::Unreplayable {
-                        reason: reason.clone(),
-                    },
-                })
-                .collect();
+            let entries = if targets.is_empty() {
+                vec![ReplayEntry {
+                    index: 0,
+                    op_label: "env".to_owned(),
+                    status: ReplayStatus::Unreplayable { reason },
+                }]
+            } else {
+                targets
+                    .iter()
+                    .map(|r| ReplayEntry {
+                        index: r.index,
+                        op_label: eval_op_label(&r.op),
+                        status: ReplayStatus::Unreplayable {
+                            reason: reason.clone(),
+                        },
+                    })
+                    .collect()
+            };
             Ok(ReplayReport {
                 format_version: recording.header.format_version,
                 recorded_rin_version: recording.header.rin_version.clone(),
@@ -209,6 +176,59 @@ pub fn replay(
                 entries,
             })
         };
+
+    if recording.header.format_version != FORMAT_VERSION {
+        return make_all_unreplayable(
+            format!(
+                "unsupported recording format version {} (supported: {FORMAT_VERSION})",
+                recording.header.format_version
+            ),
+            Vec::new(),
+        );
+    }
+
+    // 1. 実行前に全モジュールのソースを解決し、UTF-8 厳密バイト列で SHA-256 を検証する。
+    let mut resolved_modules: HashMap<(usize, usize), String> = HashMap::new();
+    let mut hash_mismatches: Vec<String> = Vec::new();
+    for (setup_idx, entry) in recording.header.setup.iter().enumerate() {
+        match &entry.op {
+            SetupOp::LoadModule(m) => {
+                match resolve_and_verify_module(m, options, &mut hash_mismatches)? {
+                    Some(src) => {
+                        resolved_modules.insert((setup_idx, 0), src);
+                    }
+                    None => {
+                        return make_all_unreplayable(
+                            format!(
+                                "module '{}' not found (no embedded source and not found in --module-path)",
+                                m.name
+                            ),
+                            hash_mismatches,
+                        );
+                    }
+                }
+            }
+            SetupOp::LoadModules(ms) => {
+                for (mod_idx, m) in ms.iter().enumerate() {
+                    match resolve_and_verify_module(m, options, &mut hash_mismatches)? {
+                        Some(src) => {
+                            resolved_modules.insert((setup_idx, mod_idx), src);
+                        }
+                        None => {
+                            return make_all_unreplayable(
+                                format!(
+                                    "module '{}' not found (no embedded source and not found in --module-path)",
+                                    m.name
+                                ),
+                                hash_mismatches,
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 
     if let Some(reason) = &recording.header.header_truncated {
         return make_all_unreplayable(
@@ -228,6 +248,7 @@ pub fn replay(
     let mut alloc = HeapAllocator;
     let mut builder = Some(Builder::new(recording.header.config, &mut alloc));
     let mut machine: Option<Machine<'_>> = None;
+    let mut current_output_mode = OutputMode::Buffer;
 
     // 3. 凍結ヘッダ（準備操作列）を先頭から順に再生する。
     for (setup_idx, entry) in recording.header.setup.iter().enumerate() {
@@ -238,7 +259,13 @@ pub fn replay(
             );
         };
 
-        if let Err(reason) = apply_meta_builder(b, &entry.meta, &sink_buf, &mut sink_iter) {
+        if let Err(reason) = apply_meta_builder(
+            b,
+            &entry.meta,
+            &mut current_output_mode,
+            &sink_buf,
+            &mut sink_iter,
+        ) {
             return make_all_unreplayable(
                 format!("setup meta unreplayable: {reason}"),
                 hash_mismatches,
@@ -359,7 +386,13 @@ pub fn replay(
     let mut entries = Vec::with_capacity(targets.len());
     for record in targets {
         let label = eval_op_label(&record.op);
-        let status = replay_one_record(&mut m, record, &sink_buf, &mut sink_iter);
+        let status = replay_one_record(
+            &mut m,
+            record,
+            &mut current_output_mode,
+            &sink_buf,
+            &mut sink_iter,
+        );
         entries.push(ReplayEntry {
             index: record.index,
             op_label: label,
@@ -380,6 +413,7 @@ pub fn replay(
 fn replay_one_record<'a>(
     machine: &mut Machine<'a>,
     record: &EvalRecord,
+    current_output_mode: &mut OutputMode,
     sink_buf: &Rc<RefCell<String>>,
     sink_iter: &mut std::slice::IterMut<'a, SharedReplaySink>,
 ) -> ReplayStatus {
@@ -401,7 +435,13 @@ fn replay_one_record<'a>(
         };
     }
 
-    if let Err(reason) = apply_meta_machine(machine, &record.meta, sink_buf, sink_iter) {
+    if let Err(reason) = apply_meta_machine(
+        machine,
+        &record.meta,
+        current_output_mode,
+        sink_buf,
+        sink_iter,
+    ) {
         return ReplayStatus::Unreplayable { reason };
     }
 
@@ -505,7 +545,7 @@ fn replay_one_record<'a>(
     };
 
     let actual_output = match record.meta.output_mode {
-        OutputMode::Buffer => machine.take_output(),
+        OutputMode::Buffer => machine.output().to_owned(),
         OutputMode::Sink => std::mem::take(&mut *sink_buf.borrow_mut()),
     };
 
@@ -583,11 +623,14 @@ fn resolve_and_verify_module(
     m: &RecordedModule,
     options: &ReplayOptions,
     hash_mismatches: &mut Vec<String>,
-) -> Result<String, ReplayFatalError> {
+) -> Result<Option<String>, ReplayFatalError> {
     let source = match &m.source {
         Some(RecordedField::Present(s)) => s.clone(),
         Some(RecordedField::Omitted(_)) | None => {
-            find_external_module(&m.name, &options.module_paths)?
+            let Some(found) = find_external_module(&m.name, &options.module_paths)? else {
+                return Ok(None);
+            };
+            found
         }
     };
     let actual_hash = sha256_hex(source.as_bytes());
@@ -604,29 +647,30 @@ fn resolve_and_verify_module(
             });
         }
     }
-    Ok(source)
+    Ok(Some(source))
 }
 
-fn find_external_module(name: &str, dirs: &[PathBuf]) -> Result<String, ReplayFatalError> {
+fn find_external_module(name: &str, dirs: &[PathBuf]) -> Result<Option<String>, ReplayFatalError> {
     // プレフィックス付きパス（例: `std:gui/window` -> `std/gui/window.rin`）と相対パス（`app/math` -> `app/math.rin`）
     let rel_path = name.replace(':', "/");
     for dir in dirs {
         let candidate = Path::new(dir).join(format!("{rel_path}.rin"));
         if candidate.is_file() {
-            return fs::read_to_string(&candidate).map_err(|e| ReplayFatalError::ModuleReadError {
-                name: name.to_owned(),
-                message: e.to_string(),
+            return fs::read_to_string(&candidate).map(Some).map_err(|e| {
+                ReplayFatalError::ModuleReadError {
+                    name: name.to_owned(),
+                    message: e.to_string(),
+                }
             });
         }
     }
-    Err(ReplayFatalError::ModuleNotFound {
-        name: name.to_owned(),
-    })
+    Ok(None)
 }
 
 fn apply_meta_builder<'a>(
     builder: &mut Builder<'a>,
     meta: &RecordMeta,
+    current_output_mode: &mut OutputMode,
     sink_buf: &Rc<RefCell<String>>,
     sink_iter: &mut std::slice::IterMut<'a, SharedReplaySink>,
 ) -> Result<(), String> {
@@ -648,8 +692,16 @@ fn apply_meta_builder<'a>(
     builder.set_args(&arg_refs).map_err(|e| e.to_string())?;
     sink_buf.borrow_mut().clear();
     match meta.output_mode {
-        OutputMode::Buffer => builder.set_output_sink(None),
-        OutputMode::Sink => builder.set_output_sink(Some(sink_iter.next().unwrap())),
+        OutputMode::Buffer => {
+            if *current_output_mode != OutputMode::Buffer {
+                builder.set_output_sink(None);
+                *current_output_mode = OutputMode::Buffer;
+            }
+        }
+        OutputMode::Sink => {
+            builder.set_output_sink(Some(sink_iter.next().unwrap()));
+            *current_output_mode = OutputMode::Sink;
+        }
     }
     Ok(())
 }
@@ -657,6 +709,7 @@ fn apply_meta_builder<'a>(
 fn apply_meta_machine<'a>(
     machine: &mut Machine<'a>,
     meta: &RecordMeta,
+    current_output_mode: &mut OutputMode,
     sink_buf: &Rc<RefCell<String>>,
     sink_iter: &mut std::slice::IterMut<'a, SharedReplaySink>,
 ) -> Result<(), String> {
@@ -678,8 +731,16 @@ fn apply_meta_machine<'a>(
     machine.set_args(&arg_refs).map_err(|e| e.to_string())?;
     sink_buf.borrow_mut().clear();
     match meta.output_mode {
-        OutputMode::Buffer => machine.set_output_sink(None),
-        OutputMode::Sink => machine.set_output_sink(Some(sink_iter.next().unwrap())),
+        OutputMode::Buffer => {
+            if *current_output_mode != OutputMode::Buffer {
+                machine.set_output_sink(None);
+                *current_output_mode = OutputMode::Buffer;
+            }
+        }
+        OutputMode::Sink => {
+            machine.set_output_sink(Some(sink_iter.next().unwrap()));
+            *current_output_mode = OutputMode::Sink;
+        }
     }
     Ok(())
 }
@@ -690,7 +751,7 @@ fn collect_builder_output(
     sink_buf: &Rc<RefCell<String>>,
 ) -> String {
     match mode {
-        OutputMode::Buffer => builder.take_output(),
+        OutputMode::Buffer => builder.output().to_owned(),
         OutputMode::Sink => std::mem::take(&mut *sink_buf.borrow_mut()),
     }
 }

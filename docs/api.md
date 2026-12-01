@@ -434,13 +434,27 @@ impl<'a> Builder<'a> {
 }
 ```
 
-- `Builder::set_recorder` は最初の操作（`bind`・`load_module`・`load_modules`・`eval`・`resolve_type`・`freeze` 等）より前にのみ呼び出せる。設定したフックは `freeze` / `into_machine` で `Machine` へ引き継がれる。
+- **設定可能時点と引き継ぎ（Rust・C FFI 共通の正本）**：`Builder::set_recorder` および C FFI の `rin_set_recorder` は、環境生成後の最初の操作（`bind` / `bind_val`・`load_module` / `load_module_ref`・`load_modules` / `load_modules_ref`・`eval` / `eval_ref`・`resolve_type`・`freeze` / `into_machine` および対応する C FFI 操作）より前にのみ呼び出せる。初回操作後または凍結後に呼び出すとエラーを返す。設定したフックは `freeze` / `into_machine` / `rin_freeze` で凍結後の評価へ引き継がれる。
 - `RecordHook` は `on_env_init`・`on_op_start`・`on_output_chunk`・`on_setup_op`・`on_eval_record` を借用ビュー（`SetupEventRef`・`EvalEventRef`・`RecordValueRef`・`RecordMetaRef`）で受け取り、システムヒープを使わず記録できる。フック内から同じ評価器へ再入してはならない。
 
-#### `std-value` 向けレコーダ・再生 API
+#### `std-value` 向けレコーダ・上限・状態・再生 API
 
-- `RingRecorder::new(limits: RecordLimits)`：直近 `max_records` 件・合計 `max_total_bytes` バイト以内の凍結後評価をリングバッファ保持する。
-- `ErrorRecorder::new(limits: RecordLimits)`：エラーとなった凍結後評価のみを保持する（凍結ヘッダは常に全件記録）。
+- `RecordLimits`（既定値 `RecordLimits::default()`・各レコーダの `with_defaults()`）：
+  - `max_record_bytes`: `1_048_576`（1 MiB）
+  - `max_value_nodes`: `4_096`
+  - `max_header_bytes`: `4_194_304`（4 MiB）
+  - `max_records`: `64`
+  - `max_total_bytes`: `16_777_216`（16 MiB）
+  - `embed_module_sources`: `true`
+- `RingRecorder::new(limits: RecordLimits)` / `RingRecorder::with_defaults()`：直近 `max_records` 件・合計 `max_total_bytes` バイト以内の凍結後評価をリングバッファ保持する。
+- `ErrorRecorder::new(limits: RecordLimits)` / `ErrorRecorder::with_defaults()`：エラーとなった凍結後評価のみを保持する（凍結ヘッダは評価の成否によらず保持する。上限は [実行記録・再生仕様 §2](recording.md#2-3-つの独立上限recordlimits) に従う）。
+- **記録状態（`RecordStatus`）**：`RingRecorder::status(&self) -> RecordStatus` および `ErrorRecorder::status(&self) -> RecordStatus` で、上限超過や押し出しの有無をホストが検出できる。
+  - `recorded_count: usize`（発生した凍結後評価の総件数）
+  - `retained_count: usize`（現在保持中の評価レコード件数）
+  - `dropped_count: usize`（押し出し・上限超過・フィルタで保持されなかった件数）
+  - `header_bytes: usize`（凍結ヘッダの概算バイト数）
+  - `header_truncated: bool`（凍結ヘッダが `max_header_bytes` で打ち切られたか）
+  - `records_bytes: usize`（保持中レコードの概算合計バイト数）
 - `Recording::to_source() -> String` / `Recording::parse(source: &str) -> Result<Recording, RecordParseError>`：専用 S 式データ形式への書き出しとデータ専用パース（Rin 評価は行わない）。
 - `rin::record::replay(&Recording, &ReplayOptions) -> Result<ReplayReport, ReplayFatalError>`：記録を再生し、各レコードを `ReplayStatus::Matched` / `Mismatched` / `Unreplayable` で報告する。
 
@@ -588,7 +602,7 @@ typedef struct RinError {
 - `module` は発生モジュール（モジュール外なら NULL）、`backtrace` は整形済み履歴（なければ NULL）、`rule` は根拠となる規則名（角括弧なし、非 NULL）とする。
 - `kind` の先頭 6 種は Rust の `ErrorKind` に対応する。`RIN_ERR_HOST` は FFI の引数エラーである。今後の種別は末尾に追加する。
 - `line` / `col` は 1 始まりで、ソース位置がなければ 0 とする。
-- 状態変更・評価操作は `rin_build` / `rin_eval` / `rin_eval_with` / `rin_eval_with_resolved` / `rin_load` / `rin_load_modules` / `rin_parse_imports`（`rin != NULL` のとき）/ `rin_call` / `rin_call_in` / `rin_resolve_type` / `rin_bind` / `rin_bind_resolved` / `rin_freeze` / `rin_set_math_fma` / `rin_set_stdin` / `rin_set_args` / `rin_set_output_sink` の 17 関数であり、冒頭で前回のエラーをクリアし、失敗時に新しいエラーを記録する。また、値構築関数（`rin_int` / `rin_text` / `rin_cons` / `rin_struct` 等）・`rin_struct_set` の失敗（OOM・NULL 引数・不正 UTF-8 等）、および所有ハンドルを返す読み取り 5 関数（`rin_car` / `rin_cdr` / `rin_field` / `rin_unwrap` / `rin_tuple_get`）のハンドル確保失敗時にも `NULL` / `false` を返して `rin_last_error` を更新する。返却ポインタと文字列は、同じ `Rin` への次のこれら操作、または `rin_free` まで有効である。`rin_last_error` の再取得では無効化しない。同じ `Rin` の操作・解放と並行して参照してはならない。
+- 状態変更・評価操作は `rin_build` / `rin_eval` / `rin_eval_with` / `rin_eval_with_resolved` / `rin_load` / `rin_load_modules` / `rin_parse_imports`（`rin != NULL` のとき）/ `rin_call` / `rin_call_in` / `rin_resolve_type` / `rin_bind` / `rin_bind_resolved` / `rin_freeze` / `rin_set_math_fma` / `rin_set_stdin` / `rin_set_args` / `rin_set_output_sink` / `rin_set_recorder` の 18 関数であり、冒頭で前回のエラーをクリアし、失敗時に新しいエラーを記録する。また、値構築関数（`rin_int` / `rin_text` / `rin_cons` / `rin_struct` 等）・`rin_struct_set` の失敗（OOM・NULL 引数・不正 UTF-8 等）、および所有ハンドルを返す読み取り 5 関数（`rin_car` / `rin_cdr` / `rin_field` / `rin_unwrap` / `rin_tuple_get`）のハンドル確保失敗時にも `NULL` / `false` を返して `rin_last_error` を更新する。返却ポインタと文字列は、同じ `Rin` への次のこれら操作、または `rin_free` まで有効である。`rin_last_error` の再取得では無効化しない。同じ `Rin` の操作・解放と並行して参照してはならない。
 - 有効な `Rin` への状態変更・評価操作が失敗すると必ずエラーを記録し、成功すると `rin_last_error` は NULL を返す。`rin_bind` の内部処理の失敗も記録する。
 - NULL 引数・不正 UTF-8 は `RIN_ERR_HOST` とし、`module` / `backtrace` は NULL、`line` / `col` は 0、`rule` は `host.argument` とする。`message` は引数エラーの文言、`text` はその末尾に ` [host.argument]` を付けた文字列とする。`Rin` 自体が NULL の場合は記録先がないため記録せず、操作は失敗する。`rin_last_error(NULL)` は NULL を返す。
 - `RinEvalResult.value` は評価・関数呼び出し成功時には `Rin` が所有する借用ポインタ（`const RinValue *`）であり、同じ `Rin` への次の評価・呼び出し・解放まで有効である（**ホスト側で `rin_drop` に渡してはならない**。有効期間中であれば、そのまま後続の `rin_call` / `rin_bind` 等の入力値として渡せる）。`rin_load` 成功時は `{ true, NULL }`、失敗時は `{ false, NULL }` となる。
@@ -669,7 +683,17 @@ if (!result.ok) {
 
 | 関数 | 動作 |
 |---|---|
-| `bool rin_set_recorder(Rin *rin, const RinRecorderCallbacks *callbacks)` | 実行記録コールバックを設定する（`NULL` で解除）。最初の操作・凍結より前にのみ呼び出せ、`rin_freeze` 後も引き継がれる。コールバック内から同じ `Rin` へ再入してはならない |
+| `bool rin_set_recorder(Rin *rin, const RinRecorderCallbacks *callbacks)` | 実行記録コールバックを設定する（`NULL` で解除）。設定可能時点と引き継ぎ規則は [§1.7](#17-実行記録再生-apirinrecord) に従う。コールバック内から同じ `Rin` へ再入してはならない |
+
+`RinRecorderCallbacks` のメンバー（各コールバック関数ポインタは `NULL` 可、文字列スライスは UTF-8 でコールバック実行中のみ有効）：
+
+| メンバー | シグネチャ / 役割 |
+|---|---|
+| `user_data` | `void *`：すべてのコールバックへ渡されるユーザーデータ |
+| `on_env_init` | `void (*)(void *user_data, const uint8_t *rin_version, size_t rin_version_len)`：`rin_set_recorder` 設定時に 1 回通知 |
+| `on_op_start` | `void (*)(void *user_data, bool frozen)`：1 操作の開始時に通知 |
+| `on_output_chunk` | `void (*)(void *user_data, const uint8_t *data, size_t len)`：シンク方式で出力チャンクが発生したときに同期通知 |
+| `on_event` | `void (*)(void *user_data, bool frozen, const uint8_t *kind, size_t kind_len, bool ok, size_t start_live_bytes, bool resource_verified, const uint8_t *output, size_t output_len)`：操作完了時に通知 |
 
 ## 3. Rust API と C FFI API の使い分けと対応
 
@@ -708,7 +732,7 @@ if (!result.ok) {
 | エラー取得 | `rin_last_error(rin)` | `Result<_, ErrorRef<'_>>` / `Result<_, Error>` | C は直前エラーを `Rin` 内に保持 |
 | 評価結果の解放 | 不要（借用ポインタ、`rin_drop` 禁止） | `ValueRef` は借用、`Value` は `Drop` | |
 | 生存バイト数 | （未提供） | `builder.live_bytes` / `machine.live_bytes` | Rust のみ |
-| 実行記録フック | `rin_set_recorder(rin, callbacks)` | `builder.set_recorder(hook)` | 初回操作前のみ設定可・凍結後も引継ぎ |
+| 実行記録フック | `rin_set_recorder(rin, callbacks)` | `builder.set_recorder(hook)` | 設定可能時点と引き継ぎは [§1.7](#17-実行記録再生-apirinrecord) を参照 |
 
 ### 3.3 値・スキーマ・その他
 

@@ -552,4 +552,73 @@ mod std_value_tests {
         assert!(parse_data_value("(+ 1 2)").is_err());
         assert!(parse_data_value("(def x 1)").is_err());
     }
+
+    #[test]
+    fn consecutive_buffer_output_evals_and_into_machine_replay_matched() {
+        // 指摘 1: バッファ出力後に take_output せず続けて評価しても全件再生が Matched になる
+        let mut rec = RingRecorder::with_defaults();
+        {
+            let mut alloc = HeapAllocator;
+            let mut b = Builder::new(
+                Config {
+                    permissions: Permissions::none().enable(Permission::Io),
+                    ..Config::default()
+                },
+                &mut alloc,
+            );
+            b.set_recorder(Some(&mut rec)).unwrap();
+            b.eval("(import rin:io)").unwrap();
+            // 指摘 3: 所有経路のみで構築して into_machine() で凍結しても Verified になる
+            let mut m = b.into_machine();
+            let _ = m.eval("(io.print \"out\")").unwrap();
+            let _ = m.eval("2").unwrap();
+        }
+        let parsed = Recording::parse(&rec.to_source()).unwrap();
+        assert_eq!(
+            parsed.records[0].meta.resource_replay,
+            ResourceReplay::Verified
+        );
+        assert_eq!(
+            parsed.records[1].meta.resource_replay,
+            ResourceReplay::Verified
+        );
+        let rep = replay(&parsed, &ReplayOptions::default()).unwrap();
+        assert!(rep.all_matched(), "report: {rep:?}");
+    }
+
+    #[test]
+    fn unknown_format_version_and_missing_external_module_are_unreplayable() {
+        let mut rec = RingRecorder::new(RecordLimits {
+            embed_module_sources: false,
+            ..RecordLimits::default()
+        });
+        {
+            let mut alloc = HeapAllocator;
+            let mut b = Builder::new(Config::default(), &mut alloc);
+            b.set_recorder(Some(&mut rec)).unwrap();
+            b.load_module("p/c", "(defn f () -> i64 1) (export f)")
+                .unwrap();
+            let mut m = b.freeze().unwrap();
+            let _ = m.call_in("p/c", "f", &[]).unwrap();
+        }
+        let parsed = Recording::parse(&rec.to_source()).unwrap();
+
+        // 指摘 2: モジュール未発見は Unreplayable（終了コード 1）
+        let rep_missing = replay(&parsed, &ReplayOptions::default()).unwrap();
+        assert_eq!(rep_missing.exit_code(), 1);
+        assert!(matches!(
+            rep_missing.entries[0].status,
+            ReplayStatus::Unreplayable { .. }
+        ));
+
+        // 指摘 2: 未知の format-version は Unreplayable（終了コード 1）
+        let mut v2 = parsed.clone();
+        v2.header.format_version = 2;
+        let rep_v2 = replay(&v2, &ReplayOptions::default()).unwrap();
+        assert_eq!(rep_v2.exit_code(), 1);
+        assert!(matches!(
+            rep_v2.entries[0].status,
+            ReplayStatus::Unreplayable { .. }
+        ));
+    }
 }
