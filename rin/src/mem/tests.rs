@@ -160,6 +160,39 @@ fn work_arena_multi_chunk_rewind_reset_and_reuse_do_not_overlap() {
 }
 
 #[test]
+fn work_arena_repeated_rewind_then_reset_reuses_all_chunks() {
+    use std::alloc::Layout;
+
+    let mut alloc = HeapAllocator;
+    let mut core = AllocCore::new(&mut alloc, 256 * 1024);
+    let mut work = WorkArena::new(RegionConfig::new(256, 512));
+    let layout = Layout::from_size_align(200, 8).unwrap();
+
+    let mut baseline_raw = None;
+    for _ in 0..50 {
+        let _ = work.alloc_raw(&mut core, layout).unwrap();
+        let mark = work.mark(&core);
+        let bytes_at_mark = core.work_bytes();
+        for _ in 0..8 {
+            let _ = work.alloc_raw(&mut core, layout).unwrap();
+        }
+        assert!(core.work_bytes() > bytes_at_mark);
+        work.rewind(&mut core, mark);
+        assert_eq!(core.work_bytes(), bytes_at_mark);
+        work.reset(&mut core);
+        assert_eq!(core.work_bytes(), 0);
+
+        match baseline_raw {
+            None => baseline_raw = Some(core.raw_allocated_bytes()),
+            Some(expected) => assert_eq!(core.raw_allocated_bytes(), expected),
+        }
+    }
+
+    work.destroy(&mut core);
+    assert_eq!(core.raw_allocated_bytes(), 0);
+}
+
+#[test]
 fn work_arena_mark_and_rewind() {
     let mut alloc = HeapAllocator;
     let mut core = AllocCore::new(&mut alloc, 64 * 1024);
