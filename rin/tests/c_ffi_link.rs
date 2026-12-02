@@ -109,7 +109,10 @@ int main(void) {
     )
     .expect("failed to write C test source");
 
-    let mut cc = Command::new("cc");
+    let cc_bin = std::env::var_os("CC")
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| std::ffi::OsString::from("cc"));
+    let mut cc = Command::new(&cc_bin);
     cc.arg(&c_src)
         .arg("-I")
         .arg(&include_dir)
@@ -121,7 +124,9 @@ int main(void) {
     } else {
         cc.args(["-lpthread", "-ldl", "-lm"]);
     }
-    let cc_status = cc.status().expect("failed to invoke C compiler");
+    let cc_status = cc
+        .status()
+        .unwrap_or_else(|e| panic!("failed to invoke C compiler {:?}: {e}", cc_bin));
     assert!(cc_status.success(), "C link failed");
 
     let run_status = Command::new(&exe)

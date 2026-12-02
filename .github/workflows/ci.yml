@@ -58,11 +58,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Report toolchain
+      - name: Set up LLVM Clang and report toolchain
         run: |
           rustc --version
           cargo --version
-          cc --version
+          brew install llvm@23
+          rin_clang="$(brew --prefix llvm@23)/bin/clang"
+          echo "CC=$rin_clang" >> "$GITHUB_ENV"
+          printf 'Clang: %s\n' "$rin_clang"
+          "$rin_clang" --version
 
       - name: Check formatting and lint
         if: github.event_name == 'pull_request'
@@ -109,11 +113,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Report toolchain
+      - name: Set up LLVM Clang and report toolchain
         run: |
           rustc --version
           cargo --version
-          cc --version
+          brew install llvm@23
+          rin_clang="$(brew --prefix llvm@23)/bin/clang"
+          echo "CC=$rin_clang" >> "$GITHUB_ENV"
+          printf 'Clang: %s\n' "$rin_clang"
+          "$rin_clang" --version
 
       - name: Check formatting and lint
         run: |
