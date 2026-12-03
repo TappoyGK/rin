@@ -29,9 +29,9 @@ C FFI の外部シンボルには `rin_`（型は `Rin` / `RIN_`）を付ける�
 
 ## C FFI テストの C コンパイラ
 
-`rin/tests/c_ffi_link.rs` は環境変数 `CC` が設定されていれば（空文字列を除く）その C コンパイラを使い、未設定または空文字列の場合は `PATH` 上の `cc` を使う。
+`rin/tests/c_ffi_link.rs` は環境変数 `CC` が設定されていれば（空文字列を除く）その C コンパイラを使い、未設定または空文字列の場合は `PATH` 上の `cc` を使う。`CC` には C コンパイラの実行ファイルのパスか名前を 1 つだけ指定し、空白区切りで引数を付けることはできない。macOS では `xcrun --sdk macosx --show-sdk-path` で取得した SDK を `-isysroot` でコンパイルとリンクに渡す。
 
-Suz の生成 C から Rin を利用する環境と検証条件を揃えるため、CI の macOS ジョブ（`work`・`release`）では Homebrew の `llvm@23` の `clang` を `CC` に指定して検証する。ローカルで同じ環境を確認する場合は次を実行する。
+Suz の生成 C から Rin を利用する環境と検証条件を揃えるため、CI の macOS ジョブ（`work`・`release`）では `DEVELOPER_DIR` で Xcode SDK を固定し、Homebrew の `llvm@23` の `clang` を `CC` に指定して検証する。ローカルで同じ環境を確認する場合は次を実行する。
 
 ```sh
 brew install llvm@23

@@ -44,7 +44,9 @@ jobs:
       (github.event_name == 'pull_request' && ((github.event.pull_request.stack.base.ref || github.base_ref) == 'release' || startsWith(github.event.pull_request.stack.base.ref || github.base_ref, 'release/'))) ||
       (github.event_name == 'push' && (github.ref == 'refs/heads/release' || startsWith(github.ref, 'refs/heads/release/')))
       )
-    runs-on: macos-latest
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 10
     outputs:
       determinism: ${{ steps.determinism.outputs.digest }}
@@ -62,11 +64,16 @@ jobs:
         run: |
           rustc --version
           cargo --version
+          sw_vers
+          uname -m
+          xcodebuild -version
           brew install llvm@23
           rin_clang="$(brew --prefix llvm@23)/bin/clang"
           echo "CC=$rin_clang" >> "$GITHUB_ENV"
           printf 'Clang: %s\n' "$rin_clang"
           "$rin_clang" --version
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk macosx --show-sdk-version
 
       - name: Check formatting and lint
         if: github.event_name == 'pull_request'
@@ -99,7 +106,9 @@ jobs:
       (github.event_name == 'pull_request' && (github.event.pull_request.stack.base.ref || github.base_ref) == 'main') ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
       )
-    runs-on: macos-latest
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
     timeout-minutes: 15
     outputs:
       determinism: ${{ steps.determinism.outputs.digest }}
@@ -117,11 +126,16 @@ jobs:
         run: |
           rustc --version
           cargo --version
+          sw_vers
+          uname -m
+          xcodebuild -version
           brew install llvm@23
           rin_clang="$(brew --prefix llvm@23)/bin/clang"
           echo "CC=$rin_clang" >> "$GITHUB_ENV"
           printf 'Clang: %s\n' "$rin_clang"
           "$rin_clang" --version
+          xcrun --sdk macosx --show-sdk-path
+          xcrun --sdk macosx --show-sdk-version
 
       - name: Check formatting and lint
         run: |

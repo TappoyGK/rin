@@ -120,7 +120,21 @@ int main(void) {
         .arg("-o")
         .arg(&exe);
     if cfg!(target_os = "macos") {
-        cc.args(["-framework", "Security", "-liconv"]);
+        let sdk_output = Command::new("xcrun")
+            .args(["--sdk", "macosx", "--show-sdk-path"])
+            .output()
+            .expect("failed to invoke xcrun to locate macOS SDK");
+        assert!(
+            sdk_output.status.success(),
+            "xcrun --sdk macosx --show-sdk-path failed: {}",
+            String::from_utf8_lossy(&sdk_output.stderr)
+        );
+        let sdk_path = String::from_utf8(sdk_output.stdout)
+            .expect("macOS SDK path is not valid UTF-8")
+            .trim()
+            .to_owned();
+        assert!(!sdk_path.is_empty(), "macOS SDK path is empty");
+        cc.args(["-isysroot", &sdk_path, "-framework", "Security", "-liconv"]);
     } else {
         cc.args(["-lpthread", "-ldl", "-lm"]);
     }
