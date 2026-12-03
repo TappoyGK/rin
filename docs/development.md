@@ -27,6 +27,19 @@ C FFI の外部シンボルには `rin_`（型は `Rin` / `RIN_`）を付ける�
 
 コメント・rustdoc、ターミナル出力と診断、単体テストの配置規約は [共通規約](https://github.com/TappoyGK/suzrin/blob/main/docs/development-common.md#コメントとrustdoc) に従う。Rin では設計上の理由と経緯をまとまって説明する文書は [内部構成](architecture.md) とする。なお、共通規約にある独立した「環境層」（ホスト連携は Rust API / C FFI で担う）および「関連診断」の仕組みは Rin には設けていない。
 
+## C FFI テストの C コンパイラ
+
+`rin/tests/c_ffi_link.rs` は環境変数 `CC` が設定されていれば（空文字列を除く）その C コンパイラを使い、未設定または空文字列の場合は `PATH` 上の `cc` を使う。`CC` には C コンパイラの実行ファイルのパスか名前を 1 つだけ指定し、空白区切りで引数を付けることはできない。macOS では `xcrun --sdk macosx --show-sdk-path` で取得した SDK を `-isysroot` でコンパイルとリンクに渡す。
+
+Suz の生成 C から Rin を利用する環境と検証条件を揃えるため、CI の macOS ジョブ（`work`・`release`）では `DEVELOPER_DIR` で Xcode 26.5（`/Applications/Xcode_26.5.app/Contents/Developer`）の SDK を固定し、Homebrew の `llvm@23` の `clang` を `CC` に指定して検証する。ローカルでは `xcode-select`（または `DEVELOPER_DIR`）で選んだ SDK が使われる。CI と同じ `llvm@23` の Clang で確認する場合は次を実行する（SDK も CI と揃える場合は、手元の Xcode 26.5 の `Developer` ディレクトリを `DEVELOPER_DIR` に指定する）。
+
+```sh
+brew install llvm@23
+CC="$(brew --prefix llvm@23)/bin/clang" cargo test -p rin --locked --test c_ffi_link
+```
+
+`llvm@N` のメジャーバージョン更新は `rustc` が使用する LLVM バージョンと合わせて行う。更新方針と手順は [TappoyGK/suz#306](https://github.com/TappoyGK/suz/issues/306) を参照する。
+
 ## 整形・リント・確認
 
 ```sh
