@@ -2,6 +2,10 @@
 
 利用者に関わる変更をバージョンごとに記載し、関連する PR のリンクを付ける。イシューへのリンクは記載しない。
 
+## v0.3.1
+
+- C FFI リンクテスト（`rin/tests/c_ffi_link.rs`）で環境変数 `CC` と macOS の `xcrun` SDK（`-isysroot`）を使うようにし、CI の macOS ジョブの C コンパイラと SDK を Suz と同じ Homebrew `llvm@23` の Clang・Xcode 26.5 に揃えた（[PR #116](https://github.com/TappoyGK/rin/pull/116)）。
+
 ## v0.3.0
 
 - Homebrew（`TappoyGK/homebrew-tap`）での `rin` CLI 配布に向けて、配布検査スクリプト（`scripts/test-distribution.py`）・CI の `main` 成果物パッケージ（`rin-macos-arm64.tar.gz`）・リリース手順（`docs/releasing.md`）を整備した（[PR #111](https://github.com/TappoyGK/rin/pull/111)）。
